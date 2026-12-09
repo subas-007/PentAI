@@ -1,0 +1,43 @@
+# Phase 0 CI. Every test uses the mock LLM and the replay sandbox, so this
+# workflow never sends traffic to a target.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: backend/go.mod
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Test (no module fetch, no HTTP egress)
+        run: go test -race -count=1 ./...
+        env:
+          GOPROXY: off
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+      - name: Install linters
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.21.4
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+      - name: gosec (fails on high severity)
+        run: gosec -severity high -quiet ./...
+      - name: golangci-lint
+        run: golangci-lint run ./...
