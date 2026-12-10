@@ -1,0 +1,241 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/alexedwards/argon2id"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const loginIP = "203.0.113.7"
+
+// addUser inserts a user directly, so each test controls the stored state.
+func addUser(t *testing.T, pool *pgxpool.Pool, username, password string) {
+	t.Helper()
+	hash, err := HashPassword(password)
+	if err != nil {
+		t.Fatalf("HashPassword() = %v", err)
+	}
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO users (username, password_hash) VALUES ($1, $2)`, username, hash); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+}
+
+func failedLogins(t *testing.T, pool *pgxpool.Pool, username string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT failed_logins FROM users WHERE username = $1`, username).Scan(&n); err != nil {
+		t.Fatalf("reading failed_logins: %v", err)
+	}
+	return n
+}
+
+func auditCount(t *testing.T, pool *pgxpool.Pool, action, outcome string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit_events WHERE action = $1 AND outcome = $2`, action, outcome).Scan(&n); err != nil {
+		t.Fatalf("counting audit rows: %v", err)
+	}
+	return n
+}
+
+func TestAuthenticateAcceptsCorrectPasswordAndReturnsUser(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+
+	user, err := Authenticate(context.Background(), pool, "admin", testPassword, loginIP)
+	if err != nil {
+		t.Fatalf("Authenticate() = %v", err)
+	}
+	if user.Username != "admin" || user.ID == "" {
+		t.Errorf("Authenticate() user = %+v, want Username admin and a non-empty ID", user)
+	}
+}
+
+func TestAuthenticateMatchesUsernameIgnoringCase(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+
+	if _, err := Authenticate(context.Background(), pool, "ADMIN", testPassword, loginIP); err != nil {
+		t.Errorf("Authenticate(ADMIN) = %v, want the admin account", err)
+	}
+}
+
+func TestAuthenticateRejectsWrongPassword(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+
+	_, err := Authenticate(context.Background(), pool, "admin", "wrong password here", loginIP)
+	if !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("wrong password error = %v, want ErrInvalidCredentials", err)
+	}
+	if n := failedLogins(t, pool, "admin"); n != 1 {
+		t.Errorf("failed_logins = %d, want 1", n)
+	}
+}
+
+// Unknown users and wrong passwords must return the same error, so the
+// response does not reveal which usernames exist.
+func TestAuthenticateReturnsSameErrorForUnknownUser(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+
+	_, unknownErr := Authenticate(ctx, pool, "nobody", testPassword, loginIP)
+	_, wrongErr := Authenticate(ctx, pool, "admin", "wrong password here", loginIP)
+	if !errors.Is(unknownErr, ErrInvalidCredentials) || !errors.Is(wrongErr, ErrInvalidCredentials) {
+		t.Fatalf("unknown = %v, wrong = %v; want both ErrInvalidCredentials", unknownErr, wrongErr)
+	}
+	if unknownErr.Error() != wrongErr.Error() {
+		t.Errorf("unknown and wrong password errors differ: %q vs %q", unknownErr, wrongErr)
+	}
+}
+
+func TestAuthenticateDoesNotCreateAccountsForUnknownUsers(t *testing.T) {
+	pool := freshDB(t)
+
+	if _, err := Authenticate(context.Background(), pool, "nobody", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("unknown user error = %v, want ErrInvalidCredentials", err)
+	}
+	if n := countRows(t, pool, "users"); n != 0 {
+		t.Errorf("users = %d, want 0", n)
+	}
+}
+
+// Unknown users must still pay for one Argon2 verify against the dummy hash,
+// or response time would reveal which usernames exist.
+func TestAuthenticateRunsDummyVerifyForUnknownUser(t *testing.T) {
+	pool := freshDB(t)
+	var checked []string
+	original := checkPassword
+	checkPassword = func(password, encoded string) (bool, error) {
+		checked = append(checked, encoded)
+		return original(password, encoded)
+	}
+	t.Cleanup(func() { checkPassword = original })
+
+	if _, err := Authenticate(context.Background(), pool, "nobody", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("unknown user error = %v, want ErrInvalidCredentials", err)
+	}
+	if len(checked) != 1 || checked[0] != dummyHash {
+		t.Errorf("verify calls = %v, want exactly one call against the dummy hash", checked)
+	}
+}
+
+func TestAuthenticateLocksAccountAfterFiveFailures(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+
+	for i := 1; i <= 5; i++ {
+		if _, err := Authenticate(ctx, pool, "admin", "wrong password here", loginIP); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("failure %d error = %v, want ErrInvalidCredentials", i, err)
+		}
+	}
+	if n := auditCount(t, pool, "auth.lockout", "failure"); n != 1 {
+		t.Errorf("auth.lockout rows = %d, want 1 after the fifth failure", n)
+	}
+	// Locked: even the correct password is refused.
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("correct password while locked = %v, want ErrInvalidCredentials", err)
+	}
+	if n := auditCount(t, pool, "auth.login.locked", "failure"); n != 1 {
+		t.Errorf("auth.login.locked rows = %d, want 1", n)
+	}
+}
+
+func TestAuthenticateAcceptsPasswordOnceLockHasExpired(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		_, _ = Authenticate(ctx, pool, "admin", "wrong password here", loginIP)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET locked_until = now() - interval '1 second'`); err != nil {
+		t.Fatalf("expiring the lock: %v", err)
+	}
+
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); err != nil {
+		t.Errorf("correct password after the lock expired = %v, want nil", err)
+	}
+}
+
+func TestAuthenticateResetsFailureCountOnSuccess(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		_, _ = Authenticate(ctx, pool, "admin", "wrong password here", loginIP)
+	}
+
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); err != nil {
+		t.Fatalf("Authenticate() = %v", err)
+	}
+	if n := failedLogins(t, pool, "admin"); n != 0 {
+		t.Errorf("failed_logins after success = %d, want 0", n)
+	}
+}
+
+func TestAuthenticateAuditsSuccessAndFailureWithSourceIP(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+
+	_, _ = Authenticate(ctx, pool, "admin", "wrong password here", loginIP)
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); err != nil {
+		t.Fatalf("Authenticate() = %v", err)
+	}
+	if n := auditCount(t, pool, "auth.login", "failure"); n != 1 {
+		t.Errorf("auth.login failure rows = %d, want 1", n)
+	}
+	if n := auditCount(t, pool, "auth.login", "success"); n != 1 {
+		t.Errorf("auth.login success rows = %d, want 1", n)
+	}
+	var ip string
+	if err := pool.QueryRow(ctx, `SELECT host(source_ip) FROM audit_events WHERE outcome = 'success'`).Scan(&ip); err != nil {
+		t.Fatalf("reading source_ip: %v", err)
+	}
+	if ip != loginIP {
+		t.Errorf("audited source_ip = %q, want %q", ip, loginIP)
+	}
+}
+
+// Hostile usernames are refused without reaching SQL unescaped, and an
+// overlong name must not break the audit insert.
+func TestAuthenticateRefusesOverlongAndHostileUsernames(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+
+	for _, name := range []string{strings.Repeat("a", 300), "admin' OR '1'='1", "admin'--"} {
+		if _, err := Authenticate(ctx, pool, name, testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("Authenticate(%q) = %v, want ErrInvalidCredentials", name[:min(len(name), 20)], err)
+		}
+	}
+	if n := countRows(t, pool, "users"); n != 1 {
+		t.Errorf("users = %d, want the original admin only", n)
+	}
+}
+
+// A corrupt stored hash is a server fault. It must not look like a bad password.
+func TestAuthenticateReportsCorruptStoredHashAsServerError(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	if _, err := pool.Exec(context.Background(), `UPDATE users SET password_hash = 'garbage'`); err != nil {
+		t.Fatalf("corrupting the hash: %v", err)
+	}
+
+	_, err := Authenticate(context.Background(), pool, "admin", testPassword, loginIP)
+	if !errors.Is(err, argon2id.ErrInvalidHash) {
+		t.Errorf("corrupt hash error = %v, want one wrapping argon2id.ErrInvalidHash", err)
+	}
+	if errors.Is(err, ErrInvalidCredentials) {
+		t.Error("a corrupt hash was reported as a bad password")
+	}
+}
