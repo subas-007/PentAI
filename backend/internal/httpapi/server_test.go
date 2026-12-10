@@ -31,7 +31,10 @@ func freshDB(t *testing.T) *pgxpool.Pool {
 func newTestServer(t *testing.T, useTLS bool) (*Server, http.Handler, *pgxpool.Pool) {
 	t.Helper()
 	pool := freshDB(t)
-	srv := NewServer(pool, useTLS)
+	srv, err := NewServer(pool, useTLS, nil)
+	if err != nil {
+		t.Fatalf("NewServer() = %v", err)
+	}
 	t.Cleanup(srv.Close)
 	return srv, srv.Handler(), pool
 }

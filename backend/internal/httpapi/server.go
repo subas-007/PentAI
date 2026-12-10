@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -37,10 +39,20 @@ type Server struct {
 	sessions *scs.SessionManager
 	store    *pgxstore.PostgresStore
 	useTLS   bool
+	web      fs.FS
+	index    []byte
 }
 
-// NewServer returns a server whose sessions are stored in Postgres.
-func NewServer(pool *pgxpool.Pool, useTLS bool) *Server {
+// NewServer returns a server whose sessions are stored in Postgres. A non-nil
+// web serves the built UI; it must contain index.html, or startup fails.
+func NewServer(pool *pgxpool.Pool, useTLS bool, web fs.FS) (*Server, error) {
+	var index []byte
+	if web != nil {
+		var err error
+		if index, err = fs.ReadFile(web, "index.html"); err != nil {
+			return nil, fmt.Errorf("web UI has no index.html: %w", err)
+		}
+	}
 	store := pgxstore.New(pool)
 	sessions := scs.New()
 	sessions.Store = store
@@ -51,7 +63,7 @@ func NewServer(pool *pgxpool.Pool, useTLS bool) *Server {
 	sessions.Cookie.HttpOnly = true
 	sessions.Cookie.Secure = true
 	sessions.Cookie.SameSite = http.SameSiteStrictMode
-	return &Server{pool: pool, sessions: sessions, store: store, useTLS: useTLS}
+	return &Server{pool: pool, sessions: sessions, store: store, useTLS: useTLS, web: web, index: index}, nil
 }
 
 // Close stops the session cleanup goroutine.
@@ -69,6 +81,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/auth/me", s.requireSession(true, s.me))
 	mux.Handle("POST /api/v1/auth/logout", s.requireSession(true, s.logout))
 	mux.Handle("POST /api/v1/auth/password", s.requireSession(true, s.changePassword))
+	if s.web != nil {
+		// Registered last: the API routes above take precedence over the UI.
+		mux.Handle("GET /", spaHandler(s.web, s.index))
+	}
 
 	var cop http.CrossOriginProtection
 	return secureDefaults(s.useTLS, cop.Handler(s.sessions.LoadAndSave(mux)))

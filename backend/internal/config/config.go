@@ -24,6 +24,8 @@ type Config struct {
 	UseTLS        bool
 	TLSCertPath   string
 	TLSKeyPath    string
+	// SPADir is the built web UI; empty serves the API only.
+	SPADir string
 }
 
 // Load reads and validates the configuration. Errors name the key but never
@@ -49,6 +51,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	host, err := parseListenAddr(cfg.ListenAddr)
 	if err != nil {
+		return Config{}, err
+	}
+	if cfg.SPADir, err = optional(getenv, "SPA_DIR", ""); err != nil {
 		return Config{}, err
 	}
 	if cfg.UseTLS {

@@ -171,6 +171,27 @@ func TestLoadAllowsTLSOnAnyAddress(t *testing.T) {
 	}
 }
 
+// SPA_DIR is optional: empty means the server serves the API only.
+func TestLoadReadsOptionalSPADir(t *testing.T) {
+	env := validEnv()
+	env["SPA_DIR"] = "/srv/pentagi/web"
+	cfg, err := load(env)
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil", err)
+	}
+	if cfg.SPADir != "/srv/pentagi/web" {
+		t.Errorf("SPADir = %q, want /srv/pentagi/web", cfg.SPADir)
+	}
+
+	cfg, err = load(validEnv())
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil", err)
+	}
+	if cfg.SPADir != "" {
+		t.Errorf("SPADir = %q with SPA_DIR unset, want empty", cfg.SPADir)
+	}
+}
+
 func TestLoadRejectsMalformedListenAddress(t *testing.T) {
 	for _, addr := range []string{"8443", "127.0.0.1:99999", "127.0.0.1:0", "127.0.0.1:8443/../x"} {
 		t.Run(addr, func(t *testing.T) {
