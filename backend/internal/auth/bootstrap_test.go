@@ -15,19 +15,10 @@ import (
 	"pentagi/backend/internal/testdb"
 )
 
-// freshDB migrates the schema, empties the tables these tests use, and
-// returns a pool on the database.
+// freshDB returns an empty, migrated test database.
 func freshDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	databaseURL := testdb.URL(t)
-	if err := store.Up(databaseURL); err != nil {
-		t.Fatalf("store.Up() = %v", err)
-	}
-	pool := testdb.Pool(t, databaseURL)
-	if _, err := pool.Exec(context.Background(), `TRUNCATE users, sessions, audit_events`); err != nil {
-		t.Fatalf("TRUNCATE = %v", err)
-	}
-	return pool
+	return testdb.Fresh(t, store.Up)
 }
 
 func countRows(t *testing.T, pool *pgxpool.Pool, table string) int {

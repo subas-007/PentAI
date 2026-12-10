@@ -43,6 +43,22 @@ func Pool(t testing.TB, databaseURL string) *pgxpool.Pool {
 	return pool
 }
 
+// Fresh migrates the database with up, empties the tables the tests use, and
+// returns a pool. up is a parameter because store's own tests import testdb,
+// so testdb cannot import store.
+func Fresh(t testing.TB, up func(databaseURL string) error) *pgxpool.Pool {
+	t.Helper()
+	databaseURL := URL(t)
+	if err := up(databaseURL); err != nil {
+		t.Fatalf("migrating the test database: %v", err)
+	}
+	pool := Pool(t, databaseURL)
+	if _, err := pool.Exec(context.Background(), `TRUNCATE users, sessions, audit_events`); err != nil {
+		t.Fatalf("truncating the test database: %v", err)
+	}
+	return pool
+}
+
 // requireTestDatabase refuses any database whose name does not end in _test.
 // Integration tests drop tables, so a production URL must never pass.
 func requireTestDatabase(databaseURL string) error {
