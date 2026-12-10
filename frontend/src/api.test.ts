@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, getMe, login } from "./api";
-
-function jsonResponse(status: number, body?: unknown): Response {
-  return new Response(body === undefined ? null : JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+import { ApiError, changePassword, getMe, logout, login } from "./api";
+import { jsonResponse } from "./testUtils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -79,5 +73,28 @@ describe("api client", () => {
     const err = await getMe().catch((e: unknown) => e);
 
     expect(err).toMatchObject({ status: 500, message: "Something went wrong." });
+  });
+});
+
+describe("password and session calls", () => {
+  it("changes the password with the current and new values", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await changePassword("current one", "a fresh passphrase 2026");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/v1/auth/password");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ current: "current one", new: "a fresh passphrase 2026" });
+  });
+
+  it("signs out with a POST to the logout route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(logout()).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/auth/logout", expect.objectContaining({ method: "POST" }));
   });
 });

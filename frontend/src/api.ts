@@ -51,3 +51,11 @@ export function getMe(): Promise<Account> {
 export function login(username: string, password: string): Promise<Account> {
   return request<Account>("POST", "/api/v1/auth/login", { username, password });
 }
+
+export function changePassword(current: string, next: string): Promise<void> {
+  return request<void>("POST", "/api/v1/auth/password", { current, new: next });
+}
+
+export function logout(): Promise<void> {
+  return request<void>("POST", "/api/v1/auth/logout");
+}

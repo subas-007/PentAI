@@ -22,12 +22,14 @@ export function SignIn({ onSignedIn }: { onSignedIn: (account: Account) => void 
     <main>
       <h1>Sign in</h1>
       <form onSubmit={submit}>
-        <label>
-          Username <input name="username" autoComplete="username" required />
-        </label>
-        <label>
-          Password <input name="password" type="password" autoComplete="current-password" required />
-        </label>
+        <div className="field">
+          <label htmlFor="username">Username</label>
+          <input id="username" name="username" autoComplete="username" required />
+        </div>
+        <div className="field">
+          <label htmlFor="password">Password</label>
+          <input id="password" name="password" type="password" autoComplete="current-password" required />
+        </div>
         {error && <p role="alert">{error}</p>}
         <button type="submit" disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}
