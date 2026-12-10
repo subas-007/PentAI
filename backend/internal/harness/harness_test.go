@@ -18,11 +18,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Tripwire only: blocks the default HTTP client and bare-name exec lookups.
+	// Tripwire only: blocks the default HTTP client, and clears PATH so that
+	// bare-name exec lookups (docker included) fail to resolve.
 	// It is not a network sandbox; real egress blocking belongs to the CI runner.
-	// (docker included) then fails to resolve.
 	http.DefaultTransport = denyEgress{}
-	os.Setenv("PATH", "")
+	if err := os.Setenv("PATH", ""); err != nil {
+		fmt.Fprintln(os.Stderr, "harness: cannot clear PATH, refusing to run:", err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
