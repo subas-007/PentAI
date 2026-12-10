@@ -3,7 +3,7 @@
 # the port is bound to 127.0.0.1 only.
 #
 #   cd backend/internal/store/testdata && docker compose up -d --wait
-#   TEST_DATABASE_URL="postgres://postgres@127.0.0.1:15432/pentagi_test?sslmode=disable" go test ./internal/store/
+#   TEST_DATABASE_URL="postgres://postgres@127.0.0.1:15432/pentagi_test?sslmode=disable" go test -p 1 ./...
 #   docker compose down
 name: pentagi-test
 
