@@ -96,7 +96,7 @@ func TestPasswordChangeRequiresTheCurrentPassword(t *testing.T) {
 
 	rec := send(h, http.MethodPost, "/api/v1/auth/password",
 		`{"current":"not the current one","new":"a fresh passphrase 2026"}`, cookie, nil)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "current password is incorrect") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"current_password_incorrect"`) {
 		t.Errorf("wrong current password = %d %q, want 400 naming the current password", rec.Code, rec.Body)
 	}
 }
@@ -108,7 +108,7 @@ func TestPasswordChangeRejectsAWeakNewPassword(t *testing.T) {
 
 	rec := send(h, http.MethodPost, "/api/v1/auth/password",
 		`{"current":"correct horse battery","new":"short"}`, cookie, nil)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "policy") {
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"password_policy"`) {
 		t.Errorf("weak new password = %d %q, want 400 naming the policy", rec.Code, rec.Body)
 	}
 }

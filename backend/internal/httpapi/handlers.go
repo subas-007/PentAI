@@ -62,10 +62,16 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		// 400, not 401: a 401 would make the UI treat the session as expired.
-		writeError(w, http.StatusBadRequest, "current password is incorrect")
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "current password is incorrect",
+			"code":  "current_password_incorrect",
+		})
 		return
 	case errors.Is(err, auth.ErrPasswordPolicy):
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "password_policy",
+		})
 		return
 	case err != nil:
 		serverError(w, r, err)
