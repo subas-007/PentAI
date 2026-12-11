@@ -55,7 +55,7 @@ services:
     <<: *hardened
     build:
       context: .
-      dockerfile: build/Dockerfile
+      dockerfile: Dockerfile
     image: pentagi-backend:local
     environment:
       # Container-only settings. Everything else the server reads comes from the environment.
