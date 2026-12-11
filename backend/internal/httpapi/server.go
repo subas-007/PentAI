@@ -132,6 +132,14 @@ func (s *Server) requireSession(allowMustChange bool, next http.HandlerFunc) htt
 				serverError(w, r, err)
 				return
 			}
+			actor := user.Username
+			if actor == "" {
+				actor = "unknown account" // the account was deleted, so only its session remains
+			}
+			if err := auth.Audit(ctx, s.pool, actor, "auth.session.revoked", "failure", clientIP(r)); err != nil {
+				serverError(w, r, err)
+				return
+			}
 			writeError(w, http.StatusUnauthorized, "sign in required")
 			return
 		}

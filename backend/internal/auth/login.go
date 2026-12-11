@@ -98,7 +98,7 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 	}
 	if lockedNow {
 		// This attempt set the lock, so it is refused even if the password was right.
-		if err := audit(ctx, pool, actor, "auth.lockout", "failure", sourceIP); err != nil {
+		if err := Audit(ctx, pool, actor, "auth.lockout", "failure", sourceIP); err != nil {
 			return User{}, err
 		}
 	}
@@ -114,7 +114,7 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 		// A concurrent attempt locked the account while this correct password was checked.
 		return User{}, failLogin(ctx, pool, actor, "auth.login.locked", sourceIP)
 	}
-	if err := audit(ctx, pool, actor, "auth.login", "success", sourceIP); err != nil {
+	if err := Audit(ctx, pool, actor, "auth.login", "success", sourceIP); err != nil {
 		return User{}, err
 	}
 	return u, nil
@@ -159,14 +159,14 @@ func clearFailures(ctx context.Context, pool *pgxpool.Pool, userID string) (bool
 // audit record cannot be written, that error is returned instead, so a refusal
 // is never silent.
 func failLogin(ctx context.Context, pool *pgxpool.Pool, actor, action, sourceIP string) error {
-	if err := audit(ctx, pool, actor, action, "failure", sourceIP); err != nil {
+	if err := Audit(ctx, pool, actor, action, "failure", sourceIP); err != nil {
 		return err
 	}
 	return ErrInvalidCredentials
 }
 
-// audit writes one security event. An empty sourceIP is stored as NULL.
-func audit(ctx context.Context, pool *pgxpool.Pool, actor, action, outcome, sourceIP string) error {
+// Audit writes one security event. An empty sourceIP is stored as NULL.
+func Audit(ctx context.Context, pool *pgxpool.Pool, actor, action, outcome, sourceIP string) error {
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO audit_events (actor, action, outcome, source_ip) VALUES ($1, $2, $3, NULLIF($4, '')::inet)`,
 		actor, action, outcome, sourceIP); err != nil {

@@ -65,7 +65,7 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 		return 0, fmt.Errorf("auth: verifying current password: %w", err)
 	}
 	if lockedNow {
-		if err := audit(ctx, pool, username, "auth.lockout", "failure", sourceIP); err != nil {
+		if err := Audit(ctx, pool, username, "auth.lockout", "failure", sourceIP); err != nil {
 			return 0, err
 		}
 	}
@@ -106,7 +106,7 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 	if err != nil {
 		return 0, fmt.Errorf("auth: storing new password: %w", err)
 	}
-	if err := audit(ctx, pool, username, "auth.password.change", "success", sourceIP); err != nil {
+	if err := Audit(ctx, pool, username, "auth.password.change", "success", sourceIP); err != nil {
 		return 0, err
 	}
 	return version, nil

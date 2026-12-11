@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestLoginSetsHardenedSessionCookie(t *testing.T) {
@@ -150,5 +152,45 @@ func TestPasswordChangeRefusesTheSamePassword(t *testing.T) {
 		`{"current":"correct horse battery","new":"correct horse battery"}`, cookie, nil)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"password_unchanged"`) {
 		t.Errorf("same password = %d %q, want 400 with code password_unchanged", rec.Code, rec.Body)
+	}
+}
+
+// The audit trail must show who signed out, and when a session was cut off.
+func countAudit(t *testing.T, pool *pgxpool.Pool, action, outcome string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit_events WHERE action = $1 AND outcome = $2`, action, outcome).Scan(&n); err != nil {
+		t.Fatalf("counting audit rows: %v", err)
+	}
+	return n
+}
+
+func TestLogoutIsAudited(t *testing.T) {
+	_, h, pool := newTestServer(t, true)
+	addUser(t, pool, testUser, testPassword, false)
+	cookie := loginAs(t, h, testUser, testPassword)
+
+	if rec := send(h, http.MethodPost, "/api/v1/auth/logout", "", cookie, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("logout = %d, want 204", rec.Code)
+	}
+	if n := countAudit(t, pool, "auth.logout", "success"); n != 1 {
+		t.Errorf("auth.logout rows = %d, want 1", n)
+	}
+}
+
+func TestRevokedSessionIsAudited(t *testing.T) {
+	_, h, pool := newTestServer(t, true)
+	addUser(t, pool, testUser, testPassword, false)
+	cookie := loginAs(t, h, testUser, testPassword)
+	if _, err := pool.Exec(context.Background(), `DELETE FROM users`); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+
+	if rec := send(h, http.MethodGet, "/api/v1/auth/me", "", cookie, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /me for a deleted account = %d, want 401", rec.Code)
+	}
+	if n := countAudit(t, pool, "auth.session.revoked", "failure"); n != 1 {
+		t.Errorf("auth.session.revoked rows = %d, want 1", n)
 	}
 }

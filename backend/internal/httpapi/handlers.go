@@ -51,6 +51,10 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
+	if err := auth.Audit(r.Context(), s.pool, userFrom(r.Context()).Username, "auth.logout", "success", clientIP(r)); err != nil {
+		serverError(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
