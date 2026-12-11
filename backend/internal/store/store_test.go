@@ -145,8 +145,8 @@ func TestAuditOutcomeIsRestrictedToSuccessOrFailure(t *testing.T) {
 	}
 }
 
-// The runtime role may append to the audit trail but never rewrite or delete it,
-// and it may use the user and session tables it needs.
+// The runtime role gets only what the server uses: it may append audit rows with
+// the columns it sets itself, and it cannot rewrite, read or truncate the trail.
 func TestRuntimeRoleCanAppendToTheAuditTrailButNotRewriteIt(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	pool := testdb.Pool(t, databaseURL)
@@ -161,7 +161,11 @@ func TestRuntimeRoleCanAppendToTheAuditTrailButNotRewriteIt(t *testing.T) {
 		table, privilege string
 		want             bool
 	}{
-		{"audit_events", "INSERT", true},
+		{"audit_events", "TRUNCATE", false},
+		{"audit_events", "SELECT", false},
+		{"users", "DELETE", false},
+		{"sessions", "DELETE", true},
+		{"login_throttles", "DELETE", true},
 		{"audit_events", "UPDATE", false},
 		{"audit_events", "DELETE", false},
 		{"users", "UPDATE", true},
@@ -172,6 +176,22 @@ func TestRuntimeRoleCanAppendToTheAuditTrailButNotRewriteIt(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("pentagi_app has %s on %s = %v, want %v", tc.privilege, tc.table, got, tc.want)
+		}
+	}
+	// The server sets only these columns; id and occurred_at come from the database.
+	for _, tc := range []struct {
+		column string
+		want   bool
+	}{
+		{"actor", true}, {"action", true}, {"outcome", true}, {"source_ip", true},
+		{"id", false}, {"occurred_at", false},
+	} {
+		var got bool
+		if err := pool.QueryRow(ctx, `SELECT has_column_privilege('pentagi_app', 'audit_events', $1, 'INSERT')`, tc.column).Scan(&got); err != nil {
+			t.Fatalf("checking INSERT on audit_events.%s: %v", tc.column, err)
+		}
+		if got != tc.want {
+			t.Errorf("pentagi_app has INSERT on audit_events.%s = %v, want %v", tc.column, got, tc.want)
 		}
 	}
 }

@@ -1,13 +1,13 @@
 # 0001. Least-privilege database roles
 - Status: Accepted
-- Date: 2026-12-11
+- Date: 2026-12-11 (revised 2026-12-12: migration 0004 narrows the grants)
 - Deciders: project owner
 
 ## Context
 The first server build used one Postgres role, the owner, for everything: migrations, the server, and the audit trail. That role can drop tables and rewrite or delete audit rows. Spec §12 requires an immutable, auditable trail, and §14 requires every user action to be reconstructable after the fact. A compromised server process must not be able to erase its own trail.
 
 ## Decision
-The server connects as `pentagi_app` (`DATABASE_URL`). Migrations run as the owner (`MIGRATION_DATABASE_URL`). `pentagi_app` may SELECT, INSERT, UPDATE and DELETE on `users`, `sessions` and `login_throttles`, and only SELECT and INSERT on `audit_events`. A one-time init script creates the role on first start. Migration 0003 grants the privileges and does nothing where the role is absent (tests, bare databases).
+The server connects as `pentagi_app` (`DATABASE_URL`). Migrations run as the owner (`MIGRATION_DATABASE_URL`). `pentagi_app` may SELECT, INSERT and UPDATE on `users` (no DELETE), SELECT, INSERT, UPDATE and DELETE on `sessions` and `login_throttles`, and INSERT on `audit_events` only for the four columns the server sets (`actor`, `action`, `outcome`, `source_ip`). It cannot read, change, delete or truncate the audit trail, and the database sets `id` and `occurred_at`. A one-time init script creates the role on first start. Migrations 0003 and 0004 grant and narrow the privileges, and do nothing where the role is absent (tests, bare databases).
 
 ## Options considered
 | Option | Pros | Cons |
