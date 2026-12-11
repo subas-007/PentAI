@@ -7,3 +7,7 @@
 - Secure-SDLC defaults everywhere: parameterized queries, output encoding, deny-by-default authz, no secrets in code or logs, least-privilege service accounts, validated inputs.
 - End every phase by running its gate command and pasting the result. If the gate fails, fix it before continuing. If a requirement can't be met safely, stop and say why — do not work around a safety control.
 - After each phase: run tests, `gofmt`, and the linters; commit with a clear message. Do not push.
+
+## Key decisions
+- [0001 Least-privilege database roles](docs/adr/0001-least-privilege-database-roles.md): the server runs as `pentagi_app`; migrations run as the owner; the audit trail is append-only for the server.
+- [0002 Sign-in throttling](docs/adr/0002-sign-in-throttling.md): per-account-and-address lock, per-address cap, break-glass unlock. Known gap: the address cap is not time-windowed and counts successful sign-ins.
