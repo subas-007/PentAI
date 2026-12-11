@@ -39,7 +39,9 @@ services:
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
-    # The password comes from the environment, so it never appears in the process list.
+    # sh reads the password from the environment, so it is not in this file. redis-server still
+    # receives it as an argument, which `docker top` shows to anyone with docker access.
+    # Use a Docker secret before any shared host.
     # Persistence (appendonly) stays off until Phase 4 gives Redis queue state to keep.
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
     volumes:
@@ -64,6 +66,7 @@ services:
       SERVER_TLS_CERT_PATH: /run/tls/tls.crt
       SERVER_TLS_KEY_PATH: /run/tls/tls.key
       SPA_DIR: /app/web
+      # Plaintext on the Compose network. Enable Postgres TLS before any multi-host deployment.
       DATABASE_URL: postgres://pentagi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/pentagi?sslmode=disable
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
@@ -81,6 +84,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Each Argon2 check holds 64 MiB and four run at once, so the limit has to cover that
+    # with room for the Go runtime. Without it, a flood of logins could exhaust the host.
+    mem_limit: 1g
+    pids_limit: 256
     restart: unless-stopped
 
 volumes:
