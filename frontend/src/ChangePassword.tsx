@@ -17,6 +17,10 @@ function toFormError(err: unknown): FormError {
     if (err.code === "password_policy") {
       return { field: "new", message: "Use at least 12 characters and no more than 128." };
     }
+    if (err.code === "password_unchanged") {
+      return { field: "new", message: "Choose a password different from your current one." };
+    }
+    if (err.status === 429) return { message: "Too many checks are running. Try again in a moment." };
     if (err.status === 0) return { message: err.message };
   }
   return { message: genericMessage };

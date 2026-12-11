@@ -7,6 +7,9 @@ const errorId = "signin-error";
 // A refused login names no field, because a field-specific message would reveal which half was wrong.
 function toMessage(err: unknown): string {
   if (err instanceof ApiError && err.status === 401) return "Invalid username or password.";
+  if (err instanceof ApiError && err.status === 429) {
+    return "Too many sign-in checks are running. Try again in a moment.";
+  }
   if (err instanceof ApiError && err.status === 0) return err.message;
   return "Something went wrong. Try again.";
 }

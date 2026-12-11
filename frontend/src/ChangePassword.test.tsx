@@ -109,3 +109,34 @@ describe("ChangePassword focus and announcements", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("New password")));
   });
 });
+
+describe("ChangePassword refusals", () => {
+  it("says why the same password is refused, on the new password field", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(400, { error: "the new password must differ from the current one", code: "password_unchanged" }),
+      ),
+    );
+    render(<ChangePassword username="admin" onChanged={() => {}} />);
+
+    fillAndSubmit("correct horse battery", "correct horse battery", "correct horse battery");
+
+    await waitFor(() =>
+      expect(screen.getByText("Choose a password different from your current one.")).toBeTruthy(),
+    );
+    expect(screen.getByLabelText("New password").getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("says the server is busy in plain words, without marking a field", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse(429, { error: "busy", code: "busy" })),
+    );
+    render(<ChangePassword username="admin" onChanged={() => {}} />);
+
+    fillAndSubmit("correct horse battery", "a fresh passphrase 2026", "a fresh passphrase 2026");
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Too many checks are running");
+  });
+});
