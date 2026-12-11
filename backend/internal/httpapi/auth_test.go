@@ -194,3 +194,24 @@ func TestRevokedSessionIsAudited(t *testing.T) {
 		t.Errorf("auth.session.revoked rows = %d, want 1", n)
 	}
 }
+
+// Deny by default: every route not marked public must refuse an anonymous request.
+// The public set is pinned here too, so opening a route is a deliberate, reviewed change.
+func TestEveryRouteExceptThePublicOnesRequiresASession(t *testing.T) {
+	srv, h, _ := newTestServer(t, true)
+
+	wantPublic := map[string]bool{"GET /healthz": true, "POST /api/v1/auth/login": true}
+	for _, rt := range srv.routes() {
+		if rt.public != wantPublic[rt.pattern] {
+			t.Errorf("%s public = %v, want %v", rt.pattern, rt.public, wantPublic[rt.pattern])
+		}
+		if rt.public {
+			continue
+		}
+		method, path, _ := strings.Cut(rt.pattern, " ")
+		rec := send(h, method, path, "", "", nil)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("anonymous %s = %d, want 401", rt.pattern, rec.Code)
+		}
+	}
+}

@@ -73,14 +73,35 @@ func (s *Server) Close() {
 
 // Handler returns the API. Routes are deny by default: a route without the
 // session check is public, and the only public routes are listed here.
+// route is one API route. A route is protected unless it is marked public, so a route added later
+// without a session check cannot be reached anonymously.
+type route struct {
+	pattern         string
+	handler         http.HandlerFunc
+	public          bool // served without a session
+	allowMustChange bool // served while a forced password change is still pending
+}
+
+// routes is the complete API. Add a route here, and it is protected by default.
+func (s *Server) routes() []route {
+	return []route{
+		{pattern: "GET /healthz", handler: healthz, public: true},
+		{pattern: "POST /api/v1/auth/login", handler: s.login, public: true},
+		{pattern: "GET /api/v1/auth/me", handler: s.me, allowMustChange: true},
+		{pattern: "POST /api/v1/auth/logout", handler: s.logout, allowMustChange: true},
+		{pattern: "POST /api/v1/auth/password", handler: s.changePassword, allowMustChange: true},
+	}
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
-	mux.HandleFunc("POST /api/v1/auth/login", s.login)
-	// These three stay usable while a password change is still required.
-	mux.Handle("GET /api/v1/auth/me", s.requireSession(true, s.me))
-	mux.Handle("POST /api/v1/auth/logout", s.requireSession(true, s.logout))
-	mux.Handle("POST /api/v1/auth/password", s.requireSession(true, s.changePassword))
+	for _, rt := range s.routes() {
+		if rt.public {
+			mux.Handle(rt.pattern, rt.handler)
+			continue
+		}
+		mux.Handle(rt.pattern, s.requireSession(rt.allowMustChange, rt.handler))
+	}
 	if s.web != nil {
 		// Registered last: the API routes above take precedence over the UI.
 		mux.Handle("GET /", spaHandler(s.web, s.index))
