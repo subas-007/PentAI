@@ -24,6 +24,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, auth.ErrInvalidCredentials.Error())
 		return
 	}
+	if errors.Is(err, auth.ErrBusy) {
+		writeBusy(w)
+		return
+	}
 	if err != nil {
 		serverError(w, r, err)
 		return
@@ -73,6 +77,15 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 			"code":  "password_policy",
 		})
 		return
+	case errors.Is(err, auth.ErrPasswordUnchanged):
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+			"code":  "password_unchanged",
+		})
+		return
+	case errors.Is(err, auth.ErrBusy):
+		writeBusy(w)
+		return
 	case err != nil:
 		serverError(w, r, err)
 		return
@@ -83,6 +96,16 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessions.Put(r.Context(), keySessionVersion, version)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeBusy answers when the server is at its password-check limit. The
+// refused attempt was not counted, so the client may retry after a moment.
+func writeBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "2")
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{
+		"error": "too many sign-in checks in progress, try again shortly",
+		"code":  "busy",
+	})
 }
 
 func accountJSON(u auth.User) map[string]any {

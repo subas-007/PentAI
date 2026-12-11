@@ -13,6 +13,10 @@ import (
 // a locked account alike, so the response reveals nothing about accounts.
 var ErrInvalidCredentials = errors.New("invalid username or password")
 
+// ErrBusy means too many password checks are running, so this one was refused
+// before it touched the account. It is not counted as a failed attempt.
+var ErrBusy = errors.New("auth: too many sign-in checks in progress, try again shortly")
+
 // User is an account that passed authentication.
 type User struct {
 	ID                 string
@@ -27,7 +31,26 @@ const (
 	// maxAuditActor matches the username limit, so an overlong attempt is cut
 	// before it reaches the audit insert.
 	maxAuditActor = 64
+	// maxConcurrentVerifies bounds memory: each Argon2 check allocates 64 MiB.
+	maxConcurrentVerifies = 4
 )
+
+// verifySlots holds one token per password check that is running.
+var verifySlots = make(chan struct{}, maxConcurrentVerifies)
+
+// acquireVerify takes a slot for one password check, or reports false when all are taken.
+func acquireVerify() bool {
+	select {
+	case verifySlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func releaseVerify() {
+	<-verifySlots
+}
 
 // dummyHash is a real Argon2id hash of a random secret that nobody knows.
 // Unknown users are verified against it, so they take as long as real accounts.
@@ -39,16 +62,18 @@ var checkPassword = VerifyPassword
 // Authenticate checks a username and password. sourceIP is an address literal,
 // or "" when unknown; it is stored in the audit trail.
 func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, sourceIP string) (User, error) {
+	if !acquireVerify() {
+		return User{}, ErrBusy
+	}
+	defer releaseVerify()
+
 	actor := auditActor(username)
 	var u User
 	var hash string
-	var locked bool
 	err := pool.QueryRow(ctx,
-		`SELECT id::text, username, password_hash, must_change_password, session_version,
-		        COALESCE(locked_until > now(), false)
+		`SELECT id::text, username, password_hash, must_change_password, session_version
 		   FROM users WHERE lower(username) = lower($1)`, username,
-	).Scan(&u.ID, &u.Username, &hash, &u.MustChangePassword, &u.SessionVersion, &locked)
-
+	).Scan(&u.ID, &u.Username, &hash, &u.MustChangePassword, &u.SessionVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Same work as a real check, so timing does not reveal the account.
 		_, _ = checkPassword(password, dummyHash)
@@ -58,7 +83,11 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 		return User{}, fmt.Errorf("auth: login lookup: %w", err)
 	}
 
-	if locked {
+	accepted, lockedNow, err := reserveAttempt(ctx, pool, u.ID)
+	if err != nil {
+		return User{}, err
+	}
+	if !accepted {
 		_, _ = checkPassword(password, hash)
 		return User{}, failLogin(ctx, pool, actor, "auth.login.locked", sourceIP)
 	}
@@ -67,22 +96,23 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 	if err != nil {
 		return User{}, fmt.Errorf("auth: verifying password: %w", err)
 	}
-	if !ok {
-		justLocked, err := recordFailure(ctx, pool, u.ID)
-		if err != nil {
+	if lockedNow {
+		// This attempt set the lock, so it is refused even if the password was right.
+		if err := audit(ctx, pool, actor, "auth.lockout", "failure", sourceIP); err != nil {
 			return User{}, err
 		}
-		if justLocked {
-			if err := audit(ctx, pool, actor, "auth.lockout", "failure", sourceIP); err != nil {
-				return User{}, err
-			}
-		}
+	}
+	if lockedNow || !ok {
 		return User{}, failLogin(ctx, pool, actor, "auth.login", sourceIP)
 	}
 
-	if _, err := pool.Exec(ctx,
-		`UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1::uuid`, u.ID); err != nil {
-		return User{}, fmt.Errorf("auth: clearing failures: %w", err)
+	cleared, err := clearFailures(ctx, pool, u.ID)
+	if err != nil {
+		return User{}, err
+	}
+	if !cleared {
+		// A concurrent attempt locked the account while this correct password was checked.
+		return User{}, failLogin(ctx, pool, actor, "auth.login.locked", sourceIP)
 	}
 	if err := audit(ctx, pool, actor, "auth.login", "success", sourceIP); err != nil {
 		return User{}, err
@@ -90,23 +120,39 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 	return u, nil
 }
 
-// recordFailure counts one failed attempt in a single statement, so concurrent
-// failures cannot lose a count. It reports whether this failure set the lock.
-func recordFailure(ctx context.Context, pool *pgxpool.Pool, userID string) (bool, error) {
-	var locked bool
-	err := pool.QueryRow(ctx,
+// reserveAttempt counts one attempt before its password is checked, in one
+// atomic statement that refuses an account already locked. Parallel requests
+// therefore cannot each take a guess before the lock lands. It reports whether
+// the attempt was accepted and whether it set the lock.
+func reserveAttempt(ctx context.Context, pool *pgxpool.Pool, userID string) (accepted, lockedNow bool, err error) {
+	err = pool.QueryRow(ctx,
 		`UPDATE users SET
 		   failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END,
 		   locked_until  = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END,
 		   updated_at    = now()
-		 WHERE id = $1::uuid
+		 WHERE id = $1::uuid AND (locked_until IS NULL OR locked_until <= now())
 		 RETURNING COALESCE(locked_until > now(), false)`,
 		userID, maxFailedLogins, lockoutMinutes,
-	).Scan(&locked)
-	if err != nil {
-		return false, fmt.Errorf("auth: recording failed login: %w", err)
+	).Scan(&lockedNow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
 	}
-	return locked, nil
+	if err != nil {
+		return false, false, fmt.Errorf("auth: reserving an attempt: %w", err)
+	}
+	return true, lockedNow, nil
+}
+
+// clearFailures resets the count after a correct password. It clears nothing
+// if the account is locked by a concurrent attempt, and reports whether it did.
+func clearFailures(ctx context.Context, pool *pgxpool.Pool, userID string) (bool, error) {
+	tag, err := pool.Exec(ctx,
+		`UPDATE users SET failed_logins = 0, locked_until = NULL, updated_at = now()
+		 WHERE id = $1::uuid AND (locked_until IS NULL OR locked_until <= now())`, userID)
+	if err != nil {
+		return false, fmt.Errorf("auth: clearing failures: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // failLogin audits a refused attempt and returns ErrInvalidCredentials. If the

@@ -139,3 +139,16 @@ func TestPasswordChangeClearsMustChangeAndEndsOtherSessions(t *testing.T) {
 		t.Errorf("current session after change = %d %q, want 200 with must_change_password false", me.Code, me.Body)
 	}
 }
+
+// The same password is refused, with a code, so the UI can say why.
+func TestPasswordChangeRefusesTheSamePassword(t *testing.T) {
+	_, h, pool := newTestServer(t, true)
+	addUser(t, pool, testUser, testPassword, true)
+	cookie := loginAs(t, h, testUser, testPassword)
+
+	rec := send(h, http.MethodPost, "/api/v1/auth/password",
+		`{"current":"correct horse battery","new":"correct horse battery"}`, cookie, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"password_unchanged"`) {
+		t.Errorf("same password = %d %q, want 400 with code password_unchanged", rec.Code, rec.Body)
+	}
+}

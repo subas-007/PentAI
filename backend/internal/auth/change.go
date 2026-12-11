@@ -12,6 +12,9 @@ import (
 // ErrUnknownUser means no account has the given id.
 var ErrUnknownUser = errors.New("auth: no such user")
 
+// ErrPasswordUnchanged means the new password is the current one.
+var ErrPasswordUnchanged = errors.New("the new password must differ from the current one")
+
 // UserByID loads the account state that a session check needs.
 func UserByID(ctx context.Context, pool *pgxpool.Pool, id string) (User, error) {
 	var u User
@@ -27,10 +30,16 @@ func UserByID(ctx context.Context, pool *pgxpool.Pool, id string) (User, error) 
 	return u, nil
 }
 
-// ChangePassword replaces the password after checking the current one. It
-// clears must_change_password and bumps session_version, so every other
-// session stops working. It returns the new session version.
+// ChangePassword replaces the password after checking the current one. A wrong
+// current password counts toward the same lockout as sign-in. It clears
+// must_change_password and bumps session_version, so every other session stops
+// working. It returns the new session version.
 func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, next, sourceIP string) (int, error) {
+	if !acquireVerify() {
+		return 0, ErrBusy
+	}
+	defer releaseVerify()
+
 	var username, hash string
 	err := pool.QueryRow(ctx,
 		`SELECT username, password_hash FROM users WHERE id = $1::uuid`, userID,
@@ -42,17 +51,47 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 		return 0, fmt.Errorf("auth: change password lookup: %w", err)
 	}
 
+	accepted, lockedNow, err := reserveAttempt(ctx, pool, userID)
+	if err != nil {
+		return 0, err
+	}
+	if !accepted {
+		_, _ = VerifyPassword(current, hash)
+		return 0, failLogin(ctx, pool, username, "auth.password.change", sourceIP)
+	}
+
 	ok, err := VerifyPassword(current, hash)
 	if err != nil {
 		return 0, fmt.Errorf("auth: verifying current password: %w", err)
 	}
-	if !ok {
-		if err := audit(ctx, pool, username, "auth.password.change", "failure", sourceIP); err != nil {
+	if lockedNow {
+		if err := audit(ctx, pool, username, "auth.lockout", "failure", sourceIP); err != nil {
 			return 0, err
 		}
-		return 0, ErrInvalidCredentials
+	}
+	if lockedNow || !ok {
+		return 0, failLogin(ctx, pool, username, "auth.password.change", sourceIP)
 	}
 
+	// The current password was right, so the count starts again.
+	cleared, err := clearFailures(ctx, pool, userID)
+	if err != nil {
+		return 0, err
+	}
+	if !cleared {
+		return 0, failLogin(ctx, pool, username, "auth.password.change", sourceIP)
+	}
+
+	if err := ValidatePassword(next); err != nil {
+		return 0, err
+	}
+	same, err := VerifyPassword(next, hash)
+	if err != nil {
+		return 0, fmt.Errorf("auth: comparing new password: %w", err)
+	}
+	if same {
+		return 0, ErrPasswordUnchanged
+	}
 	newHash, err := HashPassword(next)
 	if err != nil {
 		return 0, err

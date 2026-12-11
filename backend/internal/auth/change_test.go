@@ -120,3 +120,36 @@ func TestUserByIDRefusesUnknownAndMalformedIDs(t *testing.T) {
 		t.Error("malformed id: error = nil, want an error")
 	}
 }
+
+// Changing to the password that is already set changes nothing, so it is refused.
+func TestChangePasswordRefusesANewPasswordThatIsTheCurrentOne(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	id := userIDByName(t, pool, "admin")
+
+	_, err := ChangePassword(context.Background(), pool, id, testPassword, testPassword, loginIP)
+	if !errors.Is(err, ErrPasswordUnchanged) {
+		t.Errorf("same password error = %v, want ErrPasswordUnchanged", err)
+	}
+	if ok, _ := VerifyPassword(testPassword, storedHash(t, pool, "admin")); !ok {
+		t.Error("the password changed despite the refusal")
+	}
+}
+
+// A stolen session must not guess the current password without limit: wrong
+// current passwords count toward the same lockout as sign-in.
+func TestChangePasswordCountsWrongCurrentPasswordsTowardLockout(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	id := userIDByName(t, pool, "admin")
+	ctx := context.Background()
+
+	for i := 0; i < maxFailedLogins; i++ {
+		if _, err := ChangePassword(ctx, pool, id, "not the current one", newPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("wrong current password %d = %v, want ErrInvalidCredentials", i+1, err)
+		}
+	}
+	if _, err := ChangePassword(ctx, pool, id, testPassword, newPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("correct current password while locked = %v, want ErrInvalidCredentials", err)
+	}
+}

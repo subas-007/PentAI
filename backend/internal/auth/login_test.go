@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alexedwards/argon2id"
@@ -237,5 +239,59 @@ func TestAuthenticateReportsCorruptStoredHashAsServerError(t *testing.T) {
 	}
 	if errors.Is(err, ErrInvalidCredentials) {
 		t.Error("a corrupt hash was reported as a bad password")
+	}
+}
+
+// Parallel guesses must not each get a turn before the lock lands: at most
+// maxFailedLogins of them may reach the password check.
+func TestAuthenticateLetsOnlyFiveGuessesThroughAParallelBurst(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	var verifies atomic.Int32
+	original := checkPassword
+	checkPassword = func(password, encoded string) (bool, error) {
+		verifies.Add(1)
+		return original(password, encoded)
+	}
+	t.Cleanup(func() { checkPassword = original })
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := Authenticate(context.Background(), pool, "admin", "wrong password here", loginIP); err == nil {
+				t.Error("a wrong password was accepted")
+			}
+		}()
+	}
+	wg.Wait()
+
+	if n := verifies.Load(); n > maxFailedLogins {
+		t.Errorf("password checks = %d, want at most %d", n, maxFailedLogins)
+	}
+	if _, err := Authenticate(context.Background(), pool, "admin", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("correct password after the burst = %v, want ErrInvalidCredentials (locked)", err)
+	}
+}
+
+// A slow flood must not run unbounded Argon2 checks. A refused check is not a failed guess.
+func TestAuthenticateRefusesWhenTheVerifyLimitIsFull(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	for i := 0; i < maxConcurrentVerifies; i++ {
+		verifySlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for len(verifySlots) > 0 {
+			<-verifySlots
+		}
+	})
+
+	if _, err := Authenticate(context.Background(), pool, "admin", testPassword, loginIP); !errors.Is(err, ErrBusy) {
+		t.Errorf("Authenticate with no free slot = %v, want ErrBusy", err)
+	}
+	if n := failedLogins(t, pool, "admin"); n != 0 {
+		t.Errorf("a refused check was counted as a failed login: failed_logins = %d", n)
 	}
 }
