@@ -4,7 +4,8 @@
 #
 # Secrets come from the environment or the operator's .env through
 # interpolation. They are never written into this file or the image.
-#   POSTGRES_PASSWORD, REDIS_PASSWORD, ADMIN_PASSWORD (required)
+#   POSTGRES_PASSWORD, REDIS_PASSWORD (required)
+#   ADMIN_PASSWORD (needed only for the first start, when no admin exists yet)
 #   ADMIN_USER (optional, default admin)
 # TLS files go in ./data/tls: tls.crt and tls.key, readable by uid 65532.
 name: pentagi
@@ -69,7 +70,7 @@ services:
       # Plaintext on the Compose network. Enable Postgres TLS before any multi-host deployment.
       DATABASE_URL: postgres://pentagi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/pentagi?sslmode=disable
       ADMIN_USER: ${ADMIN_USER:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     volumes:
       - ./data/tls:/run/tls:ro
     ports:

@@ -40,7 +40,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.AdminUser, err = required(getenv, "ADMIN_USER"); err != nil {
 		return Config{}, err
 	}
-	if cfg.AdminPassword, err = required(getenv, "ADMIN_PASSWORD"); err != nil {
+	if cfg.AdminPassword, err = optional(getenv, "ADMIN_PASSWORD", ""); err != nil {
 		return Config{}, err
 	}
 	if cfg.UseTLS, err = parseTLSFlag(getenv); err != nil {

@@ -56,7 +56,7 @@ func TestLoadAcceptsValidTLSConfig(t *testing.T) {
 }
 
 func TestLoadRejectsEmptyRequiredKey(t *testing.T) {
-	for _, key := range []string{"DATABASE_URL", "ADMIN_USER", "ADMIN_PASSWORD"} {
+	for _, key := range []string{"DATABASE_URL", "ADMIN_USER"} {
 		t.Run(key, func(t *testing.T) {
 			env := validEnv()
 			env[key] = ""
@@ -199,5 +199,19 @@ func TestLoadRejectsMalformedListenAddress(t *testing.T) {
 			env["SERVER_LISTEN_ADDR"] = addr
 			expectRejectedNaming(t, env, "SERVER_LISTEN_ADDR")
 		})
+	}
+}
+
+// ADMIN_PASSWORD only creates the first admin. After that it is ignored, so a
+// restart must not need it. A placeholder is still refused when it is set.
+func TestLoadAcceptsAnAbsentAdminPassword(t *testing.T) {
+	env := validEnv()
+	delete(env, "ADMIN_PASSWORD")
+	cfg, err := load(env)
+	if err != nil {
+		t.Fatalf("Load() without ADMIN_PASSWORD = %v, want nil", err)
+	}
+	if cfg.AdminPassword != "" {
+		t.Errorf("AdminPassword = %q, want empty", cfg.AdminPassword)
 	}
 }
