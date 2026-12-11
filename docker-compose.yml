@@ -1,0 +1,88 @@
+# Core stack (spec §16): Postgres with pgvector, Redis and the backend.
+# MinIO is not here yet: its image could not be resolved or vetted, and nothing
+# uses it before Phase 6.
+#
+# Secrets come from the environment or the operator's .env through
+# interpolation. They are never written into this file or the image.
+#   POSTGRES_PASSWORD, REDIS_PASSWORD, ADMIN_PASSWORD (required)
+#   ADMIN_USER (optional, default admin)
+# TLS files go in ./data/tls: tls.crt and tls.key, readable by uid 65532.
+name: pentagi
+
+x-hardened: &hardened
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  postgres:
+    # Digest of the locally pulled pgvector/pgvector:pg16 image.
+    image: pgvector/pgvector:pg16@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f
+    environment:
+      POSTGRES_DB: pentagi
+      POSTGRES_USER: pentagi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pentagi -d pentagi"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    <<: *hardened
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    # The password comes from the environment, so it never appears in the process list.
+    # Persistence (appendonly) stays off until Phase 4 gives Redis queue state to keep.
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: build/Dockerfile
+    image: pentagi-backend:local
+    environment:
+      # Container-only settings. Everything else the server reads comes from the environment.
+      SERVER_LISTEN_ADDR: 0.0.0.0:8443
+      SERVER_USE_SSL: "true"
+      SERVER_TLS_CERT_PATH: /run/tls/tls.crt
+      SERVER_TLS_KEY_PATH: /run/tls/tls.key
+      SPA_DIR: /app/web
+      DATABASE_URL: postgres://pentagi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/pentagi?sslmode=disable
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
+    volumes:
+      - ./data/tls:/run/tls:ro
+    ports:
+      # Loopback only: put a TLS reverse proxy or VPN in front before any remote use.
+      - "127.0.0.1:8443:8443"
+    read_only: true
+    tmpfs:
+      - /tmp
+    user: "65532:65532"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
