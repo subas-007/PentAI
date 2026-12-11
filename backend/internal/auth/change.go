@@ -31,7 +31,7 @@ func UserByID(ctx context.Context, pool *pgxpool.Pool, id string) (User, error) 
 }
 
 // ChangePassword replaces the password after checking the current one. A wrong
-// current password counts toward the same lockout as sign-in. It clears
+// current password counts toward the same throttles as sign-in. It clears
 // must_change_password and bumps session_version, so every other session stops
 // working. It returns the new session version.
 func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, next, sourceIP string) (int, error) {
@@ -51,7 +51,11 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 		return 0, fmt.Errorf("auth: change password lookup: %w", err)
 	}
 
-	accepted, lockedNow, err := reserveAttempt(ctx, pool, userID)
+	if err := admitAddress(ctx, pool, username, sourceIP); err != nil {
+		return 0, err
+	}
+	key := accountSubject(username, sourceIP)
+	accepted, lockedNow, err := reserve(ctx, pool, "account_ip", key, maxFailedLogins)
 	if err != nil {
 		return 0, err
 	}
@@ -73,8 +77,8 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 		return 0, failLogin(ctx, pool, username, "auth.password.change", sourceIP)
 	}
 
-	// The current password was right, so the count starts again.
-	cleared, err := clearFailures(ctx, pool, userID)
+	// The current password was right, so this address's count starts again.
+	cleared, err := clearThrottle(ctx, pool, key)
 	if err != nil {
 		return 0, err
 	}
@@ -98,8 +102,8 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 	}
 	var version int
 	err = pool.QueryRow(ctx,
-		`UPDATE users SET password_hash = $2, must_change_password = false, failed_logins = 0,
-		        locked_until = NULL, session_version = session_version + 1, updated_at = now()
+		`UPDATE users SET password_hash = $2, must_change_password = false,
+		        session_version = session_version + 1, updated_at = now()
 		  WHERE id = $1::uuid
 		  RETURNING session_version`, userID, newHash,
 	).Scan(&version)

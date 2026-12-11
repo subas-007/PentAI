@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -25,6 +26,16 @@ const shutdownTimeout = 10 * time.Second
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+
+	if len(os.Args) == 2 && os.Args[1] == "unlock-sign-ins" {
+		cleared, err := unlockSignIns(context.Background(), os.Getenv("DATABASE_URL"))
+		if err != nil {
+			slog.Error("unlock failed", "err", err)
+			os.Exit(1)
+		}
+		slog.Info("sign-in throttles cleared", "count", cleared)
+		return
+	}
 
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
@@ -106,4 +117,18 @@ func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
 		return fmt.Errorf("shutting down: %w", err)
 	}
 	return nil
+}
+
+// unlockSignIns is the break-glass path: it clears every sign-in throttle, and the
+// clearing is audited. It needs only DATABASE_URL, so it works while the server is down.
+func unlockSignIns(ctx context.Context, databaseURL string) (int64, error) {
+	if databaseURL == "" {
+		return 0, errors.New("DATABASE_URL is required")
+	}
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return 0, fmt.Errorf("connecting to the database: %w", err)
+	}
+	defer pool.Close()
+	return auth.BreakGlassUnlock(ctx, pool, "operator: unlock-sign-ins")
 }

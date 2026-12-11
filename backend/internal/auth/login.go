@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,8 +27,12 @@ type User struct {
 }
 
 const (
+	// maxFailedLogins locks one account from one address after this many attempts.
 	maxFailedLogins = 5
-	lockoutMinutes  = 15
+	// maxAttemptsFromIP caps one address across all accounts, so a guessing run
+	// over many usernames from one address stops.
+	maxAttemptsFromIP = 50
+	lockoutMinutes    = 15
 	// maxAuditActor matches the username limit, so an overlong attempt is cut
 	// before it reaches the audit insert.
 	maxAuditActor = 64
@@ -60,7 +65,7 @@ const dummyHash = "$argon2id$v=19$m=65536,t=3,p=2$qO/LNCgR7eGyb9pNZ04QLw$O1BI7l0
 var checkPassword = VerifyPassword
 
 // Authenticate checks a username and password. sourceIP is an address literal,
-// or "" when unknown; it is stored in the audit trail.
+// or "" when unknown; it is stored in the audit trail and keys the throttles.
 func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, sourceIP string) (User, error) {
 	if !acquireVerify() {
 		return User{}, ErrBusy
@@ -68,6 +73,10 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 	defer releaseVerify()
 
 	actor := auditActor(username)
+	if err := admitAddress(ctx, pool, actor, sourceIP); err != nil {
+		return User{}, err
+	}
+
 	var u User
 	var hash string
 	err := pool.QueryRow(ctx,
@@ -83,7 +92,8 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 		return User{}, fmt.Errorf("auth: login lookup: %w", err)
 	}
 
-	accepted, lockedNow, err := reserveAttempt(ctx, pool, u.ID)
+	key := accountSubject(u.Username, sourceIP)
+	accepted, lockedNow, err := reserve(ctx, pool, "account_ip", key, maxFailedLogins)
 	if err != nil {
 		return User{}, err
 	}
@@ -106,12 +116,12 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 		return User{}, failLogin(ctx, pool, actor, "auth.login", sourceIP)
 	}
 
-	cleared, err := clearFailures(ctx, pool, u.ID)
+	cleared, err := clearThrottle(ctx, pool, key)
 	if err != nil {
 		return User{}, err
 	}
 	if !cleared {
-		// A concurrent attempt locked the account while this correct password was checked.
+		// A concurrent attempt from this address locked the account while this correct password was checked.
 		return User{}, failLogin(ctx, pool, actor, "auth.login.locked", sourceIP)
 	}
 	if err := Audit(ctx, pool, actor, "auth.login", "success", sourceIP); err != nil {
@@ -120,19 +130,33 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 	return u, nil
 }
 
-// reserveAttempt counts one attempt before its password is checked, in one
-// atomic statement that refuses an account already locked. Parallel requests
-// therefore cannot each take a guess before the lock lands. It reports whether
-// the attempt was accepted and whether it set the lock.
-func reserveAttempt(ctx context.Context, pool *pgxpool.Pool, userID string) (accepted, lockedNow bool, err error) {
+// admitAddress counts one attempt against its source address, across all
+// accounts, and refuses it once the address is over its cap.
+func admitAddress(ctx context.Context, pool *pgxpool.Pool, actor, sourceIP string) error {
+	accepted, lockedNow, err := reserve(ctx, pool, "ip", addressSubject(sourceIP), maxAttemptsFromIP)
+	if err != nil {
+		return err
+	}
+	if accepted && !lockedNow {
+		return nil
+	}
+	return failLogin(ctx, pool, actor, "auth.throttle", sourceIP)
+}
+
+// reserve counts one attempt against a throttle, in one atomic statement that
+// refuses a subject already locked. Parallel requests therefore cannot each take
+// a guess before the lock lands. It reports whether the attempt was accepted and
+// whether this attempt set the lock.
+func reserve(ctx context.Context, pool *pgxpool.Pool, scope, subject string, limit int) (accepted, lockedNow bool, err error) {
 	err = pool.QueryRow(ctx,
-		`UPDATE users SET
-		   failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END,
-		   locked_until  = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END,
-		   updated_at    = now()
-		 WHERE id = $1::uuid AND (locked_until IS NULL OR locked_until <= now())
-		 RETURNING COALESCE(locked_until > now(), false)`,
-		userID, maxFailedLogins, lockoutMinutes,
+		`INSERT INTO login_throttles (scope, subject, failed) VALUES ($1, $2, 1)
+		 ON CONFLICT (scope, subject) DO UPDATE SET
+		   failed       = CASE WHEN login_throttles.failed + 1 >= $3 THEN 0 ELSE login_throttles.failed + 1 END,
+		   locked_until = CASE WHEN login_throttles.failed + 1 >= $3 THEN now() + make_interval(mins => $4) ELSE login_throttles.locked_until END,
+		   updated_at   = now()
+		 WHERE login_throttles.locked_until IS NULL OR login_throttles.locked_until <= now()
+		 RETURNING COALESCE(login_throttles.locked_until > now(), false)`,
+		scope, subject, limit, lockoutMinutes,
 	).Scan(&lockedNow)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -143,16 +167,43 @@ func reserveAttempt(ctx context.Context, pool *pgxpool.Pool, userID string) (acc
 	return true, lockedNow, nil
 }
 
-// clearFailures resets the count after a correct password. It clears nothing
-// if the account is locked by a concurrent attempt, and reports whether it did.
-func clearFailures(ctx context.Context, pool *pgxpool.Pool, userID string) (bool, error) {
+// clearThrottle resets one account-and-address count after a correct password.
+// It clears nothing if the subject is locked by a concurrent attempt, and it
+// reports whether it did clear.
+func clearThrottle(ctx context.Context, pool *pgxpool.Pool, subject string) (bool, error) {
 	tag, err := pool.Exec(ctx,
-		`UPDATE users SET failed_logins = 0, locked_until = NULL, updated_at = now()
-		 WHERE id = $1::uuid AND (locked_until IS NULL OR locked_until <= now())`, userID)
+		`UPDATE login_throttles SET failed = 0, locked_until = NULL, updated_at = now()
+		 WHERE scope = 'account_ip' AND subject = $1 AND (locked_until IS NULL OR locked_until <= now())`, subject)
 	if err != nil {
 		return false, fmt.Errorf("auth: clearing failures: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// BreakGlassUnlock clears every sign-in throttle. It is the operator's way back
+// in when a lock is in the way, and it is audited.
+func BreakGlassUnlock(ctx context.Context, pool *pgxpool.Pool, operator string) (int64, error) {
+	tag, err := pool.Exec(ctx, `DELETE FROM login_throttles`)
+	if err != nil {
+		return 0, fmt.Errorf("auth: clearing throttles: %w", err)
+	}
+	if err := Audit(ctx, pool, operator, "auth.throttle.cleared", "success", ""); err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// addressSubject is the throttle key for a source address. An unknown address shares one bucket.
+func addressSubject(sourceIP string) string {
+	if sourceIP == "" {
+		return "unknown"
+	}
+	return sourceIP
+}
+
+// accountSubject is the throttle key for one account, from one address.
+func accountSubject(username, sourceIP string) string {
+	return strings.ToLower(username) + "|" + addressSubject(sourceIP)
 }
 
 // failLogin audits a refused attempt and returns ErrInvalidCredentials. If the

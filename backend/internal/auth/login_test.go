@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,8 +32,9 @@ func failedLogins(t *testing.T, pool *pgxpool.Pool, username string) int {
 	t.Helper()
 	var n int
 	if err := pool.QueryRow(context.Background(),
-		`SELECT failed_logins FROM users WHERE username = $1`, username).Scan(&n); err != nil {
-		t.Fatalf("reading failed_logins: %v", err)
+		`SELECT COALESCE(sum(failed), 0) FROM login_throttles
+		  WHERE scope = 'account_ip' AND split_part(subject, '|', 1) = lower($1)`, username).Scan(&n); err != nil {
+		t.Fatalf("reading failed count: %v", err)
 	}
 	return n
 }
@@ -159,7 +161,7 @@ func TestAuthenticateAcceptsPasswordOnceLockHasExpired(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		_, _ = Authenticate(ctx, pool, "admin", "wrong password here", loginIP)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE users SET locked_until = now() - interval '1 second'`); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE login_throttles SET locked_until = now() - interval '1 second'`); err != nil {
 		t.Fatalf("expiring the lock: %v", err)
 	}
 
@@ -293,5 +295,65 @@ func TestAuthenticateRefusesWhenTheVerifyLimitIsFull(t *testing.T) {
 	}
 	if n := failedLogins(t, pool, "admin"); n != 0 {
 		t.Errorf("a refused check was counted as a failed login: failed_logins = %d", n)
+	}
+}
+
+// The lock is per account and source address. An attacker on one address must
+// not be able to lock the admin out from the operator's address.
+func TestAuthenticateLockIsPerAddressSoTheAdminIsNotLockedOutFromElsewhere(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	const attackerIP = "198.51.100.66"
+	const operatorIP = "203.0.113.7"
+
+	for i := 0; i < maxFailedLogins; i++ {
+		_, _ = Authenticate(ctx, pool, "admin", "wrong password here", attackerIP)
+	}
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, attackerIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("attacker's address after its own lock = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, operatorIP); err != nil {
+		t.Errorf("operator's address while the attacker is locked = %v, want success", err)
+	}
+}
+
+// One address may not run unlimited guesses across accounts: its total attempts are capped.
+func TestAuthenticateCapsOneAddressAcrossAccounts(t *testing.T) {
+	pool := freshDB(t)
+	ctx := context.Background()
+
+	for i := 0; i < maxAttemptsFromIP; i++ {
+		_, _ = Authenticate(ctx, pool, fmt.Sprintf("nobody%d", i), "wrong password here", loginIP)
+	}
+	if _, err := Authenticate(ctx, pool, "another", "wrong password here", loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("attempt beyond the address cap = %v, want ErrInvalidCredentials", err)
+	}
+	if n := auditCount(t, pool, "auth.throttle", "failure"); n < 1 {
+		t.Errorf("auth.throttle rows = %d, want at least 1 for the refused excess attempt", n)
+	}
+}
+
+// The break-glass unlock clears every sign-in throttle, and it is audited.
+func TestBreakGlassUnlockClearsEverySignInThrottle(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < maxFailedLogins; i++ {
+		_, _ = Authenticate(ctx, pool, "admin", "wrong password here", loginIP)
+	}
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("precondition: locked account = %v, want ErrInvalidCredentials", err)
+	}
+
+	cleared, err := BreakGlassUnlock(ctx, pool, "operator at the console")
+	if err != nil || cleared == 0 {
+		t.Fatalf("BreakGlassUnlock() = %d, %v; want some throttles cleared", cleared, err)
+	}
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); err != nil {
+		t.Errorf("correct password after the break-glass unlock = %v, want success", err)
+	}
+	if n := auditCount(t, pool, "auth.throttle.cleared", "success"); n != 1 {
+		t.Errorf("auth.throttle.cleared rows = %d, want 1", n)
 	}
 }
