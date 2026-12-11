@@ -4,7 +4,7 @@
 #
 # Secrets come from the environment or the operator's .env through
 # interpolation. They are never written into this file or the image.
-#   POSTGRES_PASSWORD, REDIS_PASSWORD (required)
+#   POSTGRES_PASSWORD (owner, runs migrations), POSTGRES_APP_PASSWORD (runtime role), REDIS_PASSWORD (required)
 #   ADMIN_PASSWORD (needed only for the first start, when no admin exists yet)
 #   ADMIN_USER (optional, default admin)
 # TLS files go in ./data/tls: tls.crt and tls.key, readable by uid 65532.
@@ -24,12 +24,16 @@ services:
       POSTGRES_DB: pentagi
       POSTGRES_USER: pentagi
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pentagi -d pentagi"]
+      # TCP, not the socket: during first-start initialisation Postgres listens on the socket
+      # only, so this turns healthy after the final server starts and the runtime role exists.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U pentagi -d pentagi"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -68,7 +72,9 @@ services:
       SERVER_TLS_KEY_PATH: /run/tls/tls.key
       SPA_DIR: /app/web
       # Plaintext on the Compose network. Enable Postgres TLS before any multi-host deployment.
-      DATABASE_URL: postgres://pentagi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/pentagi?sslmode=disable
+      # The server runs as the least-privileged runtime role. Migrations run as the owner.
+      DATABASE_URL: postgres://pentagi_app:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}@postgres:5432/pentagi?sslmode=disable
+      MIGRATION_DATABASE_URL: postgres://pentagi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/pentagi?sslmode=disable
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     volumes:

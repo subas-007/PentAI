@@ -17,13 +17,16 @@ const (
 
 // Config is the validated server configuration.
 type Config struct {
-	DatabaseURL   string
-	AdminUser     string
-	AdminPassword string
-	ListenAddr    string
-	UseTLS        bool
-	TLSCertPath   string
-	TLSKeyPath    string
+	DatabaseURL string
+	// MigrationDatabaseURL runs the schema migrations as the owner. The server itself
+	// connects with DatabaseURL, the least-privileged runtime role.
+	MigrationDatabaseURL string
+	AdminUser            string
+	AdminPassword        string
+	ListenAddr           string
+	UseTLS               bool
+	TLSCertPath          string
+	TLSKeyPath           string
 	// SPADir is the built web UI; empty serves the API only.
 	SPADir string
 }
@@ -35,6 +38,9 @@ func Load(getenv func(string) string) (Config, error) {
 	var err error
 
 	if cfg.DatabaseURL, err = required(getenv, "DATABASE_URL"); err != nil {
+		return Config{}, err
+	}
+	if cfg.MigrationDatabaseURL, err = required(getenv, "MIGRATION_DATABASE_URL"); err != nil {
 		return Config{}, err
 	}
 	if cfg.AdminUser, err = required(getenv, "ADMIN_USER"); err != nil {

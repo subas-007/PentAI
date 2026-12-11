@@ -28,11 +28,12 @@ func smokeConfig(t *testing.T, databaseURL string) config.Config {
 		t.Fatalf("writing index.html: %v", err)
 	}
 	return config.Config{
-		DatabaseURL:   databaseURL,
-		AdminUser:     "admin",
-		AdminPassword: smokePassword,
-		ListenAddr:    "127.0.0.1:0",
-		SPADir:        web,
+		DatabaseURL:          databaseURL,
+		MigrationDatabaseURL: databaseURL,
+		AdminUser:            "admin",
+		AdminPassword:        smokePassword,
+		ListenAddr:           "127.0.0.1:0",
+		SPADir:               web,
 	}
 }
 

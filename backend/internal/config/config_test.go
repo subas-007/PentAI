@@ -9,11 +9,12 @@ import (
 // and changes only the key it is about.
 func validEnv() map[string]string {
 	return map[string]string{
-		"DATABASE_URL":         "postgres://pentagi@db:5432/pentagi?sslmode=require",
-		"ADMIN_USER":           "admin",
-		"ADMIN_PASSWORD":       "correct-horse-battery",
-		"SERVER_TLS_CERT_PATH": "/run/secrets/cert.pem",
-		"SERVER_TLS_KEY_PATH":  "/run/secrets/key.pem",
+		"DATABASE_URL":           "postgres://pentagi@db:5432/pentagi?sslmode=require",
+		"MIGRATION_DATABASE_URL": "postgres://pentagi_owner@db:5432/pentagi?sslmode=require",
+		"ADMIN_USER":             "admin",
+		"ADMIN_PASSWORD":         "correct-horse-battery",
+		"SERVER_TLS_CERT_PATH":   "/run/secrets/cert.pem",
+		"SERVER_TLS_KEY_PATH":    "/run/secrets/key.pem",
 	}
 }
 
@@ -42,13 +43,14 @@ func TestLoadAcceptsValidTLSConfig(t *testing.T) {
 		t.Fatalf("Load() error = %v, want nil", err)
 	}
 	want := Config{
-		DatabaseURL:   "postgres://pentagi@db:5432/pentagi?sslmode=require",
-		AdminUser:     "admin",
-		AdminPassword: "correct-horse-battery",
-		ListenAddr:    "127.0.0.1:8443",
-		UseTLS:        true,
-		TLSCertPath:   "/run/secrets/cert.pem",
-		TLSKeyPath:    "/run/secrets/key.pem",
+		DatabaseURL:          "postgres://pentagi@db:5432/pentagi?sslmode=require",
+		MigrationDatabaseURL: "postgres://pentagi_owner@db:5432/pentagi?sslmode=require",
+		AdminUser:            "admin",
+		AdminPassword:        "correct-horse-battery",
+		ListenAddr:           "127.0.0.1:8443",
+		UseTLS:               true,
+		TLSCertPath:          "/run/secrets/cert.pem",
+		TLSKeyPath:           "/run/secrets/key.pem",
 	}
 	if cfg != want {
 		t.Errorf("Load() = %+v, want %+v", cfg, want)
@@ -56,7 +58,7 @@ func TestLoadAcceptsValidTLSConfig(t *testing.T) {
 }
 
 func TestLoadRejectsEmptyRequiredKey(t *testing.T) {
-	for _, key := range []string{"DATABASE_URL", "ADMIN_USER"} {
+	for _, key := range []string{"DATABASE_URL", "MIGRATION_DATABASE_URL", "ADMIN_USER"} {
 		t.Run(key, func(t *testing.T) {
 			env := validEnv()
 			env[key] = ""

@@ -144,3 +144,34 @@ func TestAuditOutcomeIsRestrictedToSuccessOrFailure(t *testing.T) {
 		t.Errorf("invalid outcome: SQLSTATE %q, want 23514 (check_violation); err = %v", sqlState(err), err)
 	}
 }
+
+// The runtime role may append to the audit trail but never rewrite or delete it,
+// and it may use the user and session tables it needs.
+func TestRuntimeRoleCanAppendToTheAuditTrailButNotRewriteIt(t *testing.T) {
+	databaseURL := testdb.URL(t)
+	pool := testdb.Pool(t, databaseURL)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx,
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pentagi_app') THEN CREATE ROLE pentagi_app NOLOGIN; END IF; END $$`); err != nil {
+		t.Fatalf("creating the runtime role: %v", err)
+	}
+	resetDB(t, databaseURL)
+
+	for _, tc := range []struct {
+		table, privilege string
+		want             bool
+	}{
+		{"audit_events", "INSERT", true},
+		{"audit_events", "UPDATE", false},
+		{"audit_events", "DELETE", false},
+		{"users", "UPDATE", true},
+	} {
+		var got bool
+		if err := pool.QueryRow(ctx, `SELECT has_table_privilege('pentagi_app', $1, $2)`, tc.table, tc.privilege).Scan(&got); err != nil {
+			t.Fatalf("checking %s on %s: %v", tc.privilege, tc.table, err)
+		}
+		if got != tc.want {
+			t.Errorf("pentagi_app has %s on %s = %v, want %v", tc.privilege, tc.table, got, tc.want)
+		}
+	}
+}

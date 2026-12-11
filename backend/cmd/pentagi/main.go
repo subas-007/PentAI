@@ -61,7 +61,7 @@ func main() {
 // cancelled. Nothing is served until the admin is in place, so a refused
 // bootstrap leaves the server down rather than half up.
 func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
-	if err := store.Up(cfg.DatabaseURL); err != nil {
+	if err := store.Up(cfg.MigrationDatabaseURL); err != nil {
 		return fmt.Errorf("migrating the database: %w", err)
 	}
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
