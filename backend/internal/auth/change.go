@@ -35,11 +35,6 @@ func UserByID(ctx context.Context, pool *pgxpool.Pool, id string) (User, error) 
 // must_change_password and bumps session_version, so every other session stops
 // working. It returns the new session version.
 func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, next, sourceIP string) (int, error) {
-	if !acquireVerify() {
-		return 0, ErrBusy
-	}
-	defer releaseVerify()
-
 	var username, hash string
 	err := pool.QueryRow(ctx,
 		`SELECT username, password_hash FROM users WHERE id = $1::uuid`, userID,
@@ -51,9 +46,14 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 		return 0, fmt.Errorf("auth: change password lookup: %w", err)
 	}
 
+	// Counted before the slot is taken, as in Authenticate.
 	if err := admitAddress(ctx, pool, username, sourceIP); err != nil {
 		return 0, err
 	}
+	if !acquireVerify() {
+		return 0, ErrBusy
+	}
+	defer releaseVerify()
 	key := accountSubject(username, sourceIP)
 	accepted, lockedNow, err := reserve(ctx, pool, "account_ip", key, maxFailedLogins)
 	if err != nil {

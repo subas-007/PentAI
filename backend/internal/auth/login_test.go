@@ -319,18 +319,66 @@ func TestAuthenticateLockIsPerAddressSoTheAdminIsNotLockedOutFromElsewhere(t *te
 }
 
 // One address may not run unlimited guesses across accounts: its total attempts are capped.
+// The refused attempt uses the real account with the right password, so only the cap can refuse it.
 func TestAuthenticateCapsOneAddressAcrossAccounts(t *testing.T) {
 	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
 	ctx := context.Background()
 
 	for i := 0; i < maxAttemptsFromIP; i++ {
 		_, _ = Authenticate(ctx, pool, fmt.Sprintf("nobody%d", i), "wrong password here", loginIP)
 	}
-	if _, err := Authenticate(ctx, pool, "another", "wrong password here", loginIP); !errors.Is(err, ErrInvalidCredentials) {
-		t.Errorf("attempt beyond the address cap = %v, want ErrInvalidCredentials", err)
+	before := auditCount(t, pool, "auth.throttle", "failure")
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("correct password beyond the address cap = %v, want ErrInvalidCredentials", err)
 	}
-	if n := auditCount(t, pool, "auth.throttle", "failure"); n < 1 {
-		t.Errorf("auth.throttle rows = %d, want at least 1 for the refused excess attempt", n)
+	if after := auditCount(t, pool, "auth.throttle", "failure"); after != before+1 {
+		t.Errorf("auth.throttle rows went from %d to %d, want one more for the refused attempt", before, after)
+	}
+}
+
+// Attempts refused for want of a verify slot still count against their address,
+// so a flood of them cannot hold the slots without limit.
+func TestBusyAttemptsCountAgainstTheAddress(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < maxConcurrentVerifies; i++ {
+		verifySlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for len(verifySlots) > 0 {
+			<-verifySlots
+		}
+	})
+
+	for i := 0; i < maxAttemptsFromIP-1; i++ {
+		if _, err := Authenticate(ctx, pool, "admin", "wrong password here", loginIP); !errors.Is(err, ErrBusy) {
+			t.Fatalf("attempt %d with no free slot = %v, want ErrBusy", i+1, err)
+		}
+	}
+	for len(verifySlots) > 0 {
+		<-verifySlots
+	}
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("correct password after the busy flood = %v, want ErrInvalidCredentials (address capped)", err)
+	}
+}
+
+// Every address in one IPv6 /64 shares a throttle bucket, so a client cannot
+// escape the cap by changing the low bits of its address.
+func TestAddressCapCoversAWholeIPv6Slash64(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < maxAttemptsFromIP; i++ {
+		_, _ = Authenticate(ctx, pool, fmt.Sprintf("nobody%d", i), "wrong password here", "2001:db8:1:2::1")
+	}
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, "2001:db8:1:2::99"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("another address in the capped /64 = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, "2001:db8:1:3::1"); err != nil {
+		t.Errorf("address in a different /64 = %v, want success", err)
 	}
 }
 
@@ -355,5 +403,27 @@ func TestBreakGlassUnlockClearsEverySignInThrottle(t *testing.T) {
 	}
 	if n := auditCount(t, pool, "auth.throttle.cleared", "success"); n != 1 {
 		t.Errorf("auth.throttle.cleared rows = %d, want 1", n)
+	}
+}
+
+// A break-glass unlock whose audit row cannot be written must leave the throttles in place.
+func TestBreakGlassKeepsTheThrottlesWhenItsAuditFails(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < maxFailedLogins; i++ {
+		_, _ = Authenticate(ctx, pool, "admin", "wrong password here", loginIP)
+	}
+
+	tooLong := strings.Repeat("x", 300) // audit_events.actor holds at most 256 characters
+	if _, err := BreakGlassUnlock(ctx, pool, tooLong); err == nil {
+		t.Fatal("BreakGlassUnlock with an operator the audit cannot store = nil, want an error")
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_throttles`).Scan(&rows); err != nil {
+		t.Fatalf("counting throttles: %v", err)
+	}
+	if rows == 0 {
+		t.Error("throttles were cleared although the unlock could not be audited")
 	}
 }

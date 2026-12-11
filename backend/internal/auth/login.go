@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -15,7 +17,8 @@ import (
 var ErrInvalidCredentials = errors.New("invalid username or password")
 
 // ErrBusy means too many password checks are running, so this one was refused
-// before it touched the account. It is not counted as a failed attempt.
+// before it touched the account. It is not counted against the account, but it
+// is counted against its source address.
 var ErrBusy = errors.New("auth: too many sign-in checks in progress, try again shortly")
 
 // User is an account that passed authentication.
@@ -67,15 +70,16 @@ var checkPassword = VerifyPassword
 // Authenticate checks a username and password. sourceIP is an address literal,
 // or "" when unknown; it is stored in the audit trail and keys the throttles.
 func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, sourceIP string) (User, error) {
+	actor := auditActor(username)
+	// The address is counted before a verify slot is taken, so a flood of refused
+	// checks counts against that address instead of holding the slots for free.
+	if err := admitAddress(ctx, pool, actor, sourceIP); err != nil {
+		return User{}, err
+	}
 	if !acquireVerify() {
 		return User{}, ErrBusy
 	}
 	defer releaseVerify()
-
-	actor := auditActor(username)
-	if err := admitAddress(ctx, pool, actor, sourceIP); err != nil {
-		return User{}, err
-	}
 
 	var u User
 	var hash string
@@ -181,24 +185,43 @@ func clearThrottle(ctx context.Context, pool *pgxpool.Pool, subject string) (boo
 }
 
 // BreakGlassUnlock clears every sign-in throttle. It is the operator's way back
-// in when a lock is in the way, and it is audited.
+// in when a lock is in the way. The clear and its audit row commit together, so
+// an unlock that cannot be audited does not happen.
 func BreakGlassUnlock(ctx context.Context, pool *pgxpool.Pool, operator string) (int64, error) {
-	tag, err := pool.Exec(ctx, `DELETE FROM login_throttles`)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("auth: starting unlock: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // a no-op once committed
+	tag, err := tx.Exec(ctx, `DELETE FROM login_throttles`)
 	if err != nil {
 		return 0, fmt.Errorf("auth: clearing throttles: %w", err)
 	}
-	if err := Audit(ctx, pool, operator, "auth.throttle.cleared", "success", ""); err != nil {
+	if err := Audit(ctx, tx, operator, "auth.throttle.cleared", "success", ""); err != nil {
 		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("auth: committing unlock: %w", err)
 	}
 	return tag.RowsAffected(), nil
 }
 
-// addressSubject is the throttle key for a source address. An unknown address shares one bucket.
+// addressSubject is the throttle key for a source address. An IPv6 address keys on
+// its /64, since one site usually owns the whole prefix, so changing the low bits
+// does not buy a new bucket. An unknown address shares one bucket.
 func addressSubject(sourceIP string) string {
 	if sourceIP == "" {
 		return "unknown"
 	}
-	return sourceIP
+	addr, err := netip.ParseAddr(sourceIP)
+	if err != nil {
+		return sourceIP
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
 }
 
 // accountSubject is the throttle key for one account, from one address.
@@ -216,9 +239,14 @@ func failLogin(ctx context.Context, pool *pgxpool.Pool, actor, action, sourceIP 
 	return ErrInvalidCredentials
 }
 
+// execer is what Audit needs: the pool, or a transaction the audited change commits with.
+type execer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
 // Audit writes one security event. An empty sourceIP is stored as NULL.
-func Audit(ctx context.Context, pool *pgxpool.Pool, actor, action, outcome, sourceIP string) error {
-	if _, err := pool.Exec(ctx,
+func Audit(ctx context.Context, db execer, actor, action, outcome, sourceIP string) error {
+	if _, err := db.Exec(ctx,
 		`INSERT INTO audit_events (actor, action, outcome, source_ip) VALUES ($1, $2, $3, NULLIF($4, '')::inet)`,
 		actor, action, outcome, sourceIP); err != nil {
 		return fmt.Errorf("auth: writing audit event: %w", err)

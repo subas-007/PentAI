@@ -8,11 +8,11 @@ Spec §13 requires local accounts for the UI, and §18 requires the first-run ad
 
 ## Decision
 - **Account and address counter** (`account_ip`): five failures lock one account from one address for 15 minutes. A correct password from that address clears the counter.
-- **Address counter** (`ip`): every sign-in and password-change attempt from an address counts. At 50 the address is locked for 15 minutes. Only a lock resets it.
+- **Address counter** (`ip`): every sign-in and password-change attempt from an address counts. At 50 the address is locked for 15 minutes. Only a lock resets it. An IPv6 address counts against its /64, so changing the low bits does not buy a new bucket.
 - **Atomic reserve**: one UPSERT both counts an attempt and refuses a locked subject, so parallel requests cannot each take a guess before the lock lands.
 - **Lock-setting attempt**: refused even with the right password. Unknown accounts and locked accounts still run one Argon2id verify against a fixed dummy hash.
-- **Verify slots**: at most four Argon2id checks run at once. Extra requests get 429 with `Retry-After`.
-- **Break-glass**: `pentagi unlock-sign-ins` clears every throttle row and writes an `auth.throttle.cleared` audit row. It runs only as a command inside the container.
+- **Verify slots**: at most four Argon2id checks run at once. Each attempt is counted against its address before it takes a slot, so refused attempts still count. A request with no free slot gets 429 with `Retry-After`.
+- **Break-glass**: `pentagi unlock-sign-ins` clears every throttle row and writes an `auth.throttle.cleared` audit row in one transaction, so an unlock that cannot be audited does not happen. It runs only as a command inside the container.
 
 ## Options considered
 | Option | Pros | Cons |
