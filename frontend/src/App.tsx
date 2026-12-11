@@ -58,6 +58,7 @@ export default function App() {
     case "must-change":
       return (
         <ChangePassword
+          username={view.account.username}
           onChanged={() => setView({ kind: "signed-in", account: { ...view.account, must_change_password: false } })}
         />
       );

@@ -1,24 +1,44 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, changePassword } from "./api";
+import { InputField } from "./InputField";
 
 type Field = "current" | "new" | "confirm";
 type FormError = { field?: Field; message: string };
 
 const genericMessage = "Something went wrong. Try again.";
 
-// The server names the field with a code, so the UI never depends on message wording.
+// The server names the failure with a code, so the UI never depends on message wording.
+// Each message says what happened and what to do, in plain words.
 function toFormError(err: unknown): FormError {
   if (err instanceof ApiError) {
-    if (err.code === "current_password_incorrect") return { field: "current", message: err.message };
-    if (err.code === "password_policy") return { field: "new", message: err.message };
+    if (err.code === "current_password_incorrect") {
+      return { field: "current", message: "The current password is incorrect." };
+    }
+    if (err.code === "password_policy") {
+      return { field: "new", message: "Use at least 12 characters and no more than 128." };
+    }
     if (err.status === 0) return { message: err.message };
   }
   return { message: genericMessage };
 }
 
-export function ChangePassword({ onChanged }: { onChanged: () => void }) {
+export function ChangePassword({ username, onChanged }: { username: string; onChanged: () => void }) {
   const [error, setError] = useState<FormError | null>(null);
   const [busy, setBusy] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  // A new screen starts at its heading, so keyboard and screen-reader users are not left at the top of the page.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
+  // After a failure, focus the field that needs fixing.
+  useEffect(() => {
+    if (error?.field) {
+      (formRef.current?.elements.namedItem(error.field) as HTMLInputElement | null)?.focus();
+    }
+  }, [error]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -43,54 +63,44 @@ export function ChangePassword({ onChanged }: { onChanged: () => void }) {
 
   return (
     <main>
-      <h1>Change your password</h1>
+      <h1 ref={headingRef} tabIndex={-1}>
+        Change your password
+      </h1>
       <p>Your administrator set a temporary password. Choose your own to continue.</p>
-      <form onSubmit={submit}>
-        <PasswordField id="current" label="Current password" autoComplete="current-password" error={fieldError("current")} />
-        <PasswordField
+      <form ref={formRef} onSubmit={submit}>
+        {/* Hidden and read-only: it tells password managers which account the new password belongs to. */}
+        <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
+        <InputField
+          id="current"
+          label="Current password"
+          type="password"
+          autoComplete="current-password"
+          error={fieldError("current")}
+        />
+        <InputField
           id="new"
           label="New password"
+          type="password"
           autoComplete="new-password"
           hint="Use at least 12 characters."
           error={fieldError("new")}
         />
-        <PasswordField id="confirm" label="Confirm new password" autoComplete="new-password" error={fieldError("confirm")} />
-        {error && !error.field && <p role="alert">{error.message}</p>}
+        <InputField
+          id="confirm"
+          label="Confirm new password"
+          type="password"
+          autoComplete="new-password"
+          error={fieldError("confirm")}
+        />
+        {error && !error.field && (
+          <p role="alert" className="field-error">
+            {error.message}
+          </p>
+        )}
         <button type="submit" disabled={busy}>
           {busy ? "Changing…" : "Change password"}
         </button>
       </form>
     </main>
-  );
-}
-
-function PasswordField(props: { id: Field; label: string; autoComplete: string; hint?: string; error?: string }) {
-  const { id, label, autoComplete, hint, error } = props;
-  const hintId = `${id}-hint`;
-  const errorId = `${id}-error`;
-  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        name={id}
-        type="password"
-        autoComplete={autoComplete}
-        required
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-      />
-      {hint && (
-        <p id={hintId} className="hint">
-          {hint}
-        </p>
-      )}
-      {error && (
-        <p id={errorId} className="field-error">
-          {error}
-        </p>
-      )}
-    </div>
   );
 }
