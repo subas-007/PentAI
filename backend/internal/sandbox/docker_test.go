@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -39,13 +40,14 @@ func refuse(w http.ResponseWriter) {
 
 // fakeEngine stands in for the Docker Engine API on loopback. It records every call
 // with its query string, so tests can check the parameters the driver sends, and it
-// answers the few endpoints the driver uses. No daemon is used.
+// answers the few endpoints the driver uses. No daemon is used. The gateway's endpoints
+// are in gateway_test.go.
 type fakeEngine struct {
 	t *testing.T
 
 	mu          sync.Mutex
 	calls       []string // "METHOD path?query", in order, without the API version prefix
-	createBody  []byte   // body of the container create request
+	createBody  []byte   // body of the tool container create request
 	networkBody []byte   // body of the network create request
 
 	// The daemon as the fake reports it on info.
@@ -54,8 +56,11 @@ type fakeEngine struct {
 
 	// The flow network as the fake reports it on inspect. Tests change these to simulate
 	// a network that is not the one the driver created.
-	netID, netName, netDriver, netLabel, netGateway string
-	netInternal                                     bool
+	netID, netName, netDriver, netLabel string
+	// bridgeGateway is the gateway address the fake's flow bridge reports. Empty means none.
+	bridgeGateway string
+	// waitStatus is the exit status the fake reports for a container that runs a command.
+	waitStatus int
 
 	hangLogs       bool // send one frame of output, then keep the log stream open
 	removeFails    bool // refuse the container removal
@@ -63,6 +68,13 @@ type fakeEngine struct {
 
 	listFails    bool // refuse the listing of labelled containers
 	orphan1Fails bool // refuse the removal of the first labelled container
+
+	// The egress gateway, as the fake reports it. See gateway_test.go.
+	gatewayCreateBody []byte // body of the gateway create request
+	gatewayExecBody   []byte // body of the last command run in the gateway
+	gatewayHealth     string // health the fake reports for the gateway
+	gatewayNoHealth   bool   // the gateway's image has no health check
+	gatewayExit       int    // exit code the fake reports for a command run in the gateway
 }
 
 var apiVersion = regexp.MustCompile(`^/v[0-9.]+`)
@@ -74,8 +86,9 @@ func newFakeEngine() *fakeEngine {
 		netName:       "pentagi-flow-7",
 		netDriver:     "bridge",
 		netLabel:      "7",
-		netGateway:    "isolated",
-		netInternal:   true,
+		bridgeGateway: "172.20.0.1",
+		waitStatus:    3,
+		gatewayHealth: "healthy",
 	}
 }
 
@@ -86,7 +99,7 @@ func (f *fakeEngine) update(change func(*fakeEngine)) {
 	change(f)
 }
 
-// countCalls counts recorded calls that contain every part.
+// countCalls counts recorded calls that contain every part. With no parts it counts all.
 func (f *fakeEngine) countCalls(parts ...string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -124,10 +137,14 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, call)
 	hang, removeFails, createWarnings := f.hangLogs, f.removeFails, f.createWarnings
 	serverVersion, noSeccomp := f.serverVersion, f.noSeccomp
-	netID, netName, netDriver, netLabel, netGateway, netInternal := f.netID, f.netName, f.netDriver, f.netLabel, f.netGateway, f.netInternal
+	netID, netName, netDriver, netLabel := f.netID, f.netName, f.netDriver, f.netLabel
+	bridgeGateway, waitStatus := f.bridgeGateway, f.waitStatus
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 
+	if f.serveGateway(w, r, path, body) {
+		return
+	}
 	switch {
 	case path == "/_ping":
 		w.Header().Set("Api-Version", "1.57")
@@ -145,13 +162,16 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.update(func(f *fakeEngine) { f.networkBody = body })
 		_, _ = io.WriteString(w, `{"Id":"net1"}`)
 	case r.Method == http.MethodGet && path == "/networks/net1":
+		ipam := []map[string]string{}
+		if bridgeGateway != "" {
+			ipam = append(ipam, map[string]string{"Subnet": "172.20.0.0/16", "Gateway": bridgeGateway})
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"Id":       netID,
-			"Name":     netName,
-			"Driver":   netDriver,
-			"Internal": netInternal,
-			"Options":  map[string]string{"com.docker.network.bridge.gateway_mode_ipv4": netGateway},
-			"Labels":   map[string]string{flowLabel: netLabel},
+			"Id":     netID,
+			"Name":   netName,
+			"Driver": netDriver,
+			"Labels": map[string]string{flowLabel: netLabel},
+			"IPAM":   map[string]any{"Config": ipam},
 		})
 	case r.Method == http.MethodDelete && path == "/networks/net1":
 		w.WriteHeader(http.StatusNoContent)
@@ -179,7 +199,7 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		frame(w, 1, "hello\n")
 		frame(w, 2, "oops\n")
 	case r.Method == http.MethodPost && path == "/containers/c1/wait":
-		_, _ = io.WriteString(w, `{"StatusCode":3}`)
+		_, _ = fmt.Fprintf(w, `{"StatusCode":%d}`, waitStatus)
 	case r.Method == http.MethodDelete && path == "/containers/c1":
 		if removeFails {
 			refuse(w)
@@ -243,7 +263,7 @@ func flowSpec(t *testing.T, image ImageRef) ContainerSpec {
 func openForTest(t *testing.T, eng *fakeEngine) *DockerSandbox {
 	t.Helper()
 	cli := newTestClient(t, eng)
-	d, err := OpenFlow(context.Background(), cli, "7", flowSpec(t, goodImage()), mustAllowlist(t, goodImage()))
+	d, err := OpenFlow(context.Background(), cli, "7", flowSpec(t, goodImage()), mustAllowlist(t, goodImage()), testEgress())
 	if err != nil {
 		t.Fatalf("OpenFlow = %v", err)
 	}
@@ -277,12 +297,12 @@ type createRequest struct {
 	}
 }
 
-func TestOpenFlowCreatesAnIsolatedLabelledNetworkAndRefusesUnlistedImages(t *testing.T) {
+func TestOpenFlowCreatesALabelledNetworkAndRefusesUnlistedImages(t *testing.T) {
 	eng := newFakeEngine()
 	cli := newTestClient(t, eng)
 	ctx := context.Background()
 
-	d, err := OpenFlow(ctx, cli, "7", flowSpec(t, goodImage()), mustAllowlist(t, goodImage()))
+	d, err := OpenFlow(ctx, cli, "7", flowSpec(t, goodImage()), mustAllowlist(t, goodImage()), testEgress())
 	if err != nil {
 		t.Fatalf("OpenFlow = %v", err)
 	}
@@ -294,21 +314,23 @@ func TestOpenFlowCreatesAnIsolatedLabelledNetworkAndRefusesUnlistedImages(t *tes
 		Name     string
 		Driver   string
 		Internal bool
-		Options  map[string]string
 		Labels   map[string]string
 	}
 	if err := json.Unmarshal(networkBody, &net); err != nil {
 		t.Fatal(err)
 	}
-	if net.Name != "pentagi-flow-7" || net.Driver != "bridge" || !net.Internal || net.Labels["pentagi.flow"] != "7" {
-		t.Fatalf("network create = %+v, want an internal pentagi-flow-7 bridge labelled with the flow", net)
+	if net.Name != "pentagi-flow-7" || net.Driver != "bridge" || net.Labels["pentagi.flow"] != "7" {
+		t.Fatalf("network create = %+v, want a pentagi-flow-7 bridge labelled with the flow", net)
 	}
-	if net.Options[gatewayModeKey] != "isolated" {
-		t.Fatalf("gateway mode = %q, want isolated: an internal network must not get a host gateway address", net.Options[gatewayModeKey])
+	// Tools never attach to this network. Its egress is the gateway's to filter, so it
+	// must not be internal: an internal bridge would cut the gateway off from its own
+	// egress route.
+	if net.Internal {
+		t.Error("the flow network is internal; the gateway needs its route out")
 	}
 
 	other := ImageRef("docker.io/evil/tool@sha256:" + strings.Repeat("b", 64))
-	if _, err := OpenFlow(ctx, cli, "8", flowSpec(t, other), mustAllowlist(t, goodImage())); !errors.Is(err, ErrImageNotAllowed) {
+	if _, err := OpenFlow(ctx, cli, "8", flowSpec(t, other), mustAllowlist(t, goodImage()), testEgress()); !errors.Is(err, ErrImageNotAllowed) {
 		t.Fatalf("unlisted image: OpenFlow = %v, want ErrImageNotAllowed", err)
 	}
 	if n := eng.countCalls("POST /networks/create"); n != 1 {
@@ -326,7 +348,7 @@ func TestOpenFlowRefusesADaemonThatCannotIsolate(t *testing.T) {
 			eng := newFakeEngine()
 			eng.update(change)
 			cli := newTestClient(t, eng)
-			_, err := OpenFlow(context.Background(), cli, "7", flowSpec(t, goodImage()), mustAllowlist(t, goodImage()))
+			_, err := OpenFlow(context.Background(), cli, "7", flowSpec(t, goodImage()), mustAllowlist(t, goodImage()), testEgress())
 			if !errors.Is(err, ErrRuntimeNotHardened) {
 				t.Fatalf("OpenFlow = %v, want ErrRuntimeNotHardened", err)
 			}
@@ -367,8 +389,10 @@ func TestExecRunsAHardenedContainerAndStreamsOutput(t *testing.T) {
 	if !slices.Equal(hc.CapDrop, []string{"ALL"}) || !slices.Equal(hc.SecurityOpt, []string{"no-new-privileges:true"}) {
 		t.Errorf("capabilities = %v, security options = %v; want ALL dropped and no-new-privileges", hc.CapDrop, hc.SecurityOpt)
 	}
-	if hc.NetworkMode != "net1" || req.User != "65534:65534" || req.Labels["pentagi.flow"] != "7" {
-		t.Errorf("network %q, user %q, labels %v; want the verified network by ID, the default user and the flow label", hc.NetworkMode, req.User, req.Labels)
+	// The tool shares the gateway's network namespace, so every packet it sends passes the
+	// gateway's firewall. It is not attached to the flow network itself.
+	if hc.NetworkMode != "container:gw1" || req.User != "65534:65534" || req.Labels["pentagi.flow"] != "7" {
+		t.Errorf("network %q, user %q, labels %v; want the gateway's namespace, the default user and the flow label", hc.NetworkMode, req.User, req.Labels)
 	}
 	if hc.Memory != 1<<30 || hc.MemorySwap != 1<<30 || hc.NanoCpus != 2e9 || hc.PidsLimit == nil || *hc.PidsLimit != 256 {
 		t.Errorf("limits: memory %d, swap %d, cpus %d, pids %v", hc.Memory, hc.MemorySwap, hc.NanoCpus, hc.PidsLimit)
@@ -436,12 +460,10 @@ func TestExecReportsARemovalFailureEvenAfterATimeout(t *testing.T) {
 
 func TestExecRefusesWhenTheFlowNetworkChanged(t *testing.T) {
 	for name, change := range map[string]func(*fakeEngine){
-		"id":       func(f *fakeEngine) { f.netID = "net2" },
-		"name":     func(f *fakeEngine) { f.netName = "pentagi-flow-8" },
-		"driver":   func(f *fakeEngine) { f.netDriver = "overlay" },
-		"internal": func(f *fakeEngine) { f.netInternal = false },
-		"gateway":  func(f *fakeEngine) { f.netGateway = "nat" },
-		"label":    func(f *fakeEngine) { f.netLabel = "someone-else" },
+		"id":     func(f *fakeEngine) { f.netID = "net2" },
+		"name":   func(f *fakeEngine) { f.netName = "pentagi-flow-8" },
+		"driver": func(f *fakeEngine) { f.netDriver = "overlay" },
+		"label":  func(f *fakeEngine) { f.netLabel = "someone-else" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			eng := newFakeEngine()
@@ -451,8 +473,9 @@ func TestExecRefusesWhenTheFlowNetworkChanged(t *testing.T) {
 			if !errors.Is(err, ErrNetworkMismatch) {
 				t.Fatalf("Exec = %v, want ErrNetworkMismatch", err)
 			}
-			if eng.countCalls("POST /containers/create") != 0 {
-				t.Error("a container was created on a network the driver did not make")
+			if eng.countCalls("POST /containers/create") != 1 {
+				// Only the gateway was created when the flow opened. A tool must not be.
+				t.Error("a tool container was created on a network the driver did not make")
 			}
 		})
 	}
@@ -464,19 +487,8 @@ func TestExecRejectsAnEmptyCommandBeforeAnyCall(t *testing.T) {
 	if _, err := d.Exec(context.Background(), ExecRequest{Command: " "}); !errors.Is(err, ErrEmptyCommand) {
 		t.Fatalf("Exec = %v, want ErrEmptyCommand", err)
 	}
-	if eng.countCalls("POST /containers/create") != 0 {
-		t.Error("a container was created for an empty command")
-	}
-}
-
-func TestCloseRemovesTheFlowNetwork(t *testing.T) {
-	eng := newFakeEngine()
-	d := openForTest(t, eng)
-	if err := d.Close(context.Background()); err != nil {
-		t.Fatalf("Close = %v", err)
-	}
-	if eng.countCalls("DELETE /networks/net1") != 1 {
-		t.Error("the flow network was not removed")
+	if eng.countCalls("POST /containers/c1/start") != 0 {
+		t.Error("a tool container was started for an empty command")
 	}
 }
 

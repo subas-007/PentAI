@@ -39,6 +39,8 @@ type Config struct {
 	DockerCertPath string
 	// DockerToolImage is the digest-pinned image the startup isolation self-test runs in.
 	DockerToolImage string
+	// DockerEgressImage is the egress gateway, by digest or content ID. It enforces every flow's egress.
+	DockerEgressImage string
 }
 
 // Load reads and validates the configuration. Errors name the key but never
@@ -80,6 +82,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.DockerHost != "" {
 		if cfg.DockerToolImage, err = required(getenv, "DOCKER_TOOL_IMAGE"); err != nil {
+			return Config{}, err
+		}
+		if cfg.DockerEgressImage, err = required(getenv, "DOCKER_EGRESS_IMAGE"); err != nil {
 			return Config{}, err
 		}
 	}

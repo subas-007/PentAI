@@ -21,7 +21,7 @@ var hardenedAnswers = map[string]ExecResult{
 	"not root":                  {Stdout: "65534\n"},
 	"memory limit in place":     {Stdout: "1073741824\n"},
 	"process limit in place":    {Stdout: "256\n"},
-	"no default route":          {ExitCode: 0},
+	"control plane unreachable": {ExitCode: 0},
 }
 
 // sandboxAnswering returns a fake sandbox that answers every probe as hardenedAnswers
@@ -50,13 +50,13 @@ func TestSelfTestRefusesEachBrokenIsolation(t *testing.T) {
 		"no Docker socket":          {ExitCode: 1},
 		// The effective set is empty but the bounding set is not. A process that is not root
 		// always shows an empty effective set, so the probe must read all five sets.
-		"all capabilities dropped": {Stdout: "0000000000000000\n0000000000000000\n0000000000000000\n00000000a80425fb\n0000000000000000\n"},
-		"no new privileges":        {Stdout: "0\n"},
-		"seccomp filter applied":   {Stdout: "0\n"},
-		"not root":                 {Stdout: "0\n"},
-		"memory limit in place":    {Stdout: "max\n"},
-		"process limit in place":   {Stdout: "max\n"},
-		"no default route":         {ExitCode: 1},
+		"all capabilities dropped":  {Stdout: "0000000000000000\n0000000000000000\n0000000000000000\n00000000a80425fb\n0000000000000000\n"},
+		"no new privileges":         {Stdout: "0\n"},
+		"seccomp filter applied":    {Stdout: "0\n"},
+		"not root":                  {Stdout: "0\n"},
+		"memory limit in place":     {Stdout: "max\n"},
+		"process limit in place":    {Stdout: "max\n"},
+		"control plane unreachable": {ExitCode: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := SelfTest(context.Background(), sandboxAnswering(map[string]ExecResult{name: broken}))
@@ -95,7 +95,7 @@ func TestCheckEngineRefusesAFailedProbeAndRemovesItsFlowNetwork(t *testing.T) {
 	eng.update(func(f *fakeEngine) { f.netName, f.netLabel = "pentagi-flow-selftest", "selftest" })
 	cli := newTestClient(t, eng)
 
-	err := CheckEngine(context.Background(), cli, string(goodImage()))
+	err := CheckEngine(context.Background(), cli, string(goodImage()), testEgress())
 	if err == nil || !strings.Contains(err.Error(), "read-only root filesystem") {
 		t.Fatalf("CheckEngine = %v, want the failed read-only probe named", err)
 	}
@@ -111,7 +111,7 @@ func TestCheckEngineRefusesAnUnpinnedImageBeforeTouchingTheEngine(t *testing.T) 
 	eng := newFakeEngine()
 	cli := newTestClient(t, eng)
 
-	if err := CheckEngine(context.Background(), cli, "docker.io/instrumentisto/nmap:latest"); !errors.Is(err, ErrBadImage) {
+	if err := CheckEngine(context.Background(), cli, "docker.io/instrumentisto/nmap:latest", testEgress()); !errors.Is(err, ErrBadImage) {
 		t.Fatalf("CheckEngine = %v, want ErrBadImage", err)
 	}
 	if n := eng.countCalls(); n != 0 {
@@ -131,7 +131,7 @@ func TestCheckEngineRemovesTheFlowNetworkEvenAfterItsDeadlineExpires(t *testing.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
-	if err := CheckEngine(ctx, cli, string(goodImage())); err == nil {
+	if err := CheckEngine(ctx, cli, string(goodImage()), testEgress()); err == nil {
 		t.Fatal("CheckEngine after its deadline expired = nil, want a refusal")
 	}
 	if n := eng.countCalls("DELETE /networks/net1"); n != 1 {

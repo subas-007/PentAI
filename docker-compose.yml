@@ -111,6 +111,11 @@ services:
       # The image the startup self-test runs in. The driver never pulls, so pull it into the
       # engine once: docker compose exec docker docker pull <this image>
       DOCKER_TOOL_IMAGE: docker.io/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+      # The egress gateway that enforces every flow's egress, by content ID. Build it from
+      # deploy/egress-gateway and load it into the engine once:
+      #   docker build -t pentagi-egress-gateway:local deploy/egress-gateway
+      #   docker save pentagi-egress-gateway:local | docker compose exec -T docker docker load
+      DOCKER_EGRESS_IMAGE: sha256:06521bb1eed7d360d931b0d1f10c216cbdaa2958abd06d4f99612cb0fa008c58
     volumes:
       - ./data/tls:/run/tls:ro
       # Only the client directory. The engine's CA and server keys stay out of this container.

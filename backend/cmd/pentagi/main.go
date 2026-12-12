@@ -146,7 +146,16 @@ func prepareEngine(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("clearing leftover flow resources: %w", err)
 	}
 	slog.Info("leftover flow resources cleared")
-	if err := sandbox.CheckEngine(ctx, cli, cfg.DockerToolImage); err != nil {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return fmt.Errorf("reading the backend's networks: %w", err)
+	}
+	controlPlane, err := sandbox.ControlPlane(addrs)
+	if err != nil {
+		return fmt.Errorf("reading the backend's networks: %w", err)
+	}
+	egress := sandbox.Egress{GatewayImage: cfg.DockerEgressImage, ControlPlane: controlPlane}
+	if err := sandbox.CheckEngine(ctx, cli, cfg.DockerToolImage, egress); err != nil {
 		return fmt.Errorf("tool engine failed its isolation self-test: %w", err)
 	}
 	slog.Info("tool engine passed its isolation self-test")

@@ -25,6 +25,17 @@ if ! grep -qF "$new" "$patched" || grep -qF "$old" "$patched"; then
 	exit 1
 fi
 
+# The engine answers its API on every address it has, including the gateway address of each
+# flow bridge, and scope may cover those addresses. A tool that could reach them would reach
+# the engine. So input from the bridges is dropped here, in the engine's own firewall, which
+# a tool cannot touch. The API stays reachable on the pentagi network, where the backend is.
+iptables -C INPUT -i docker0 -j DROP 2>/dev/null || iptables -I INPUT 1 -i docker0 -j DROP
+iptables -C INPUT -i br+ -j DROP 2>/dev/null || iptables -I INPUT 1 -i br+ -j DROP
+if ! iptables -C INPUT -i docker0 -j DROP || ! iptables -C INPUT -i br+ -j DROP; then
+	echo "pentagi: could not drop input from the flow bridges; refusing to start" >&2
+	exit 1
+fi
+
 # No umask here: the certificates are public and must stay readable by the backend, and
 # the upstream script already sets every private key to 0600 or the mode above.
 exec sh "$patched"

@@ -8,6 +8,7 @@ func withDocker(host, certPath string) map[string]string {
 	env["DOCKER_HOST"] = host
 	env["DOCKER_CERT_PATH"] = certPath
 	env["DOCKER_TOOL_IMAGE"] = toolImage
+	env["DOCKER_EGRESS_IMAGE"] = egressImage
 	return env
 }
 
