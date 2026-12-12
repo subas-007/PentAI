@@ -33,6 +33,10 @@ type Config struct {
 	SPADir string
 	// LLM is the chat-model endpoint. An empty BaseURL means none is configured.
 	LLM LLM
+	// DockerHost is the tool engine, as tcp:// with TLS. Empty means none is configured.
+	DockerHost string
+	// DockerCertPath holds the CA and the client certificate and key for DockerHost.
+	DockerCertPath string
 }
 
 // Load reads and validates the configuration. Errors name the key but never
@@ -67,6 +71,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.LLM, err = loadLLM(getenv); err != nil {
+		return Config{}, err
+	}
+	if cfg.DockerHost, cfg.DockerCertPath, err = loadDocker(getenv); err != nil {
 		return Config{}, err
 	}
 	if cfg.UseTLS {
@@ -138,6 +145,24 @@ func parseListenAddr(addr string) (string, error) {
 		return "", errors.New("SERVER_LISTEN_ADDR has an invalid port")
 	}
 	return host, nil
+}
+
+// loadDocker reads the optional tool engine. Only TLS over tcp:// is accepted, so the
+// host's Docker socket can never be configured. A host needs the certificate directory
+// that goes with it.
+func loadDocker(getenv func(string) string) (string, string, error) {
+	host, err := optional(getenv, "DOCKER_HOST", "")
+	if err != nil || host == "" {
+		return "", "", err
+	}
+	if !strings.HasPrefix(host, "tcp://") {
+		return "", "", errors.New("DOCKER_HOST must be tcp:// with TLS; the host Docker socket is never used")
+	}
+	certPath, err := required(getenv, "DOCKER_CERT_PATH")
+	if err != nil {
+		return "", "", err
+	}
+	return host, certPath, nil
 }
 
 // llmRoles are the agent roles that may override the default model (spec §5).

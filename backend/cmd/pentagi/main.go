@@ -19,6 +19,7 @@ import (
 	"pentagi/backend/internal/auth"
 	"pentagi/backend/internal/config"
 	"pentagi/backend/internal/httpapi"
+	"pentagi/backend/internal/sandbox"
 	"pentagi/backend/internal/store"
 )
 
@@ -78,6 +79,14 @@ func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
 		slog.Info("bootstrap admin created; it must change its password at first sign-in", "username", cfg.AdminUser)
 	}
 
+	// Leftovers from an earlier backend are cleared before anything is served. A failure
+	// here keeps the server down, because a leftover container would run without limits.
+	if cfg.DockerHost != "" {
+		if err := reapFlows(ctx, cfg); err != nil {
+			return err
+		}
+	}
+
 	var web fs.FS
 	if cfg.SPADir != "" {
 		web = os.DirFS(cfg.SPADir)
@@ -116,6 +125,23 @@ func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutting down: %w", err)
 	}
+	return nil
+}
+
+// reapFlows clears the containers and networks an earlier backend left running.
+func reapFlows(ctx context.Context, cfg config.Config) error {
+	cli, err := sandbox.NewEngineClient(cfg.DockerHost, cfg.DockerCertPath)
+	if err != nil {
+		return fmt.Errorf("connecting to the tool engine: %w", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	reapCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if err := sandbox.ReapFlowResources(reapCtx, cli); err != nil {
+		return fmt.Errorf("clearing leftover flow resources: %w", err)
+	}
+	slog.Info("leftover flow resources cleared")
 	return nil
 }
 

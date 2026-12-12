@@ -58,6 +58,30 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # The tool engine: rootless Docker 29.10.2, pinned by digest. Every flow's tool
+  # containers run inside it, so the host's Docker socket is never mounted anywhere.
+  # It needs --privileged, because Docker documents that flag as required for rootless
+  # Docker-in-Docker: it lets this container run nested containers without seccomp,
+  # AppArmor and mount masks applied to it. That is the one privileged piece of the
+  # stack. It publishes no ports, so only services on this network reach it, and only
+  # with the client certificate in the docker-certs volume.
+  docker:
+    image: docker@sha256:050be9f76fef6484506bdafa3ff56fe4632d37dbc0c6ae961cf85be06a89da1a
+    privileged: true
+    environment:
+      # At first start the engine writes its CA and certificates into docker-certs. The
+      # name `docker` is in the server certificate, so the backend uses tcp://docker:2376.
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - docker-data:/home/rootless/.local/share/docker
+      - docker-certs:/certs
+    healthcheck:
+      test: ["CMD-SHELL", "DOCKER_HOST=unix:///run/user/1000/docker.sock docker info >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 40
+    restart: unless-stopped
+
   backend:
     <<: *hardened
     build:
@@ -77,8 +101,13 @@ services:
       MIGRATION_DATABASE_URL: postgres://pentagi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/pentagi?sslmode=disable
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # The tool engine, over TLS only. The client certificate is read from docker-certs,
+      # which only this service and the engine mount.
+      DOCKER_HOST: tcp://docker:2376
+      DOCKER_CERT_PATH: /run/docker-certs/client
     volumes:
       - ./data/tls:/run/tls:ro
+      - docker-certs:/run/docker-certs:ro
     ports:
       # Loopback only: put a TLS reverse proxy or VPN in front before any remote use.
       - "127.0.0.1:8443:8443"
@@ -91,6 +120,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      docker:
+        condition: service_healthy
     # Each Argon2 check holds 64 MiB and four run at once, so the limit has to cover that
     # with room for the Go runtime. Without it, a flood of logins could exhaust the host.
     mem_limit: 1g
@@ -100,3 +131,5 @@ services:
 volumes:
   pgdata:
   redisdata:
+  docker-data:
+  docker-certs:

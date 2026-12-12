@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,6 +65,20 @@ type DockerSandbox struct {
 }
 
 var _ Sandbox = (*DockerSandbox)(nil)
+
+// NewEngineClient connects to the tool engine over mutual TLS. certDir holds the CA and
+// the client certificate and key the engine issued. Config accepts only tcp:// hosts, so
+// the host's Docker socket is never reached through this client.
+func NewEngineClient(host, certDir string) (*client.Client, error) {
+	return client.New(
+		client.WithHost(host),
+		client.WithTLSClientConfig(
+			filepath.Join(certDir, "ca.pem"),
+			filepath.Join(certDir, "cert.pem"),
+			filepath.Join(certDir, "key.pem"),
+		),
+	)
+}
 
 // OpenFlow checks that the daemon can isolate a flow, creates the flow's network, and
 // returns a sandbox bound to it. The network name is derived from the flow ID, so a

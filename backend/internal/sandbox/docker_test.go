@@ -480,6 +480,12 @@ func TestCloseRemovesTheFlowNetwork(t *testing.T) {
 	}
 }
 
+func TestNewEngineClientNeedsItsCertificates(t *testing.T) {
+	if _, err := NewEngineClient("tcp://docker:2376", t.TempDir()); err == nil {
+		t.Fatal("NewEngineClient with no certificates = nil error, want one")
+	}
+}
+
 func TestReapRemovesEveryLabelledContainerAndNetwork(t *testing.T) {
 	eng := newFakeEngine()
 	cli := newTestClient(t, eng)
