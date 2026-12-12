@@ -39,10 +39,16 @@ func (r *Replay) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) 
 	if err := req.Validate(); err != nil {
 		return ExecResult{}, err
 	}
-	res, ok := r.fixtures[req.Command]
+	fixture, ok := r.fixtures[req.Command]
 	if !ok {
 		return ExecResult{}, fmt.Errorf("%w: %q", ErrNoFixture, req.Command)
 	}
+	// Replay streams stdout, then stderr. A real run interleaves them.
+	sink := newOutputSink(req.OnOutput)
+	sink.write(StreamStdout, fixture.Stdout)
+	sink.write(StreamStderr, fixture.Stderr)
+	res := sink.result(fixture.ExitCode)
+	res.Truncated = res.Truncated || fixture.Truncated // a recorded cut replays as recorded
 	return res, nil
 }
 
