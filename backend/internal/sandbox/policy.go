@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -66,6 +67,30 @@ func ParseImageRef(s string) (ImageRef, error) {
 		return "", ErrBadImage
 	}
 	return ImageRef(s), nil
+}
+
+// ImageAllowlist is the set of images tools may run. Matching is exact. The driver
+// checks it when a flow opens.
+type ImageAllowlist struct {
+	refs []ImageRef
+}
+
+// NewImageAllowlist parses every entry, so a bad entry fails at startup.
+func NewImageAllowlist(refs []string) (ImageAllowlist, error) {
+	var out ImageAllowlist
+	for _, r := range refs {
+		ref, err := ParseImageRef(r)
+		if err != nil {
+			return ImageAllowlist{}, err
+		}
+		out.refs = append(out.refs, ref)
+	}
+	return out, nil
+}
+
+// Allows reports whether ref is on the list. An empty list allows nothing.
+func (a ImageAllowlist) Allows(ref ImageRef) bool {
+	return slices.Contains(a.refs, ref)
 }
 
 // ContainerSpec is the caller's view of one tool container. The security settings

@@ -23,6 +23,35 @@ func validSpec() ContainerSpec {
 	}
 }
 
+func mustAllowlist(t *testing.T, refs ...ImageRef) ImageAllowlist {
+	t.Helper()
+	strs := make([]string, 0, len(refs))
+	for _, r := range refs {
+		strs = append(strs, string(r))
+	}
+	list, err := NewImageAllowlist(strs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
+func TestAllowlistAllowsOnlyListedImages(t *testing.T) {
+	list := mustAllowlist(t, goodImage())
+	if !list.Allows(goodImage()) {
+		t.Error("listed image refused")
+	}
+	if list.Allows(ImageRef("docker.io/instrumentisto/nmap@sha256:" + strings.Repeat("b", 64))) {
+		t.Error("unlisted digest allowed")
+	}
+	if _, err := NewImageAllowlist([]string{"nmap:latest"}); !errors.Is(err, ErrBadImage) {
+		t.Errorf("allowlist with a tag = %v, want ErrBadImage", err)
+	}
+	if (ImageAllowlist{}).Allows(goodImage()) {
+		t.Error("empty allowlist allowed an image")
+	}
+}
+
 func TestParseImageRefRequiresADigest(t *testing.T) {
 	if _, err := ParseImageRef("docker.io/instrumentisto/nmap" + goodDigest); err != nil {
 		t.Fatalf("pinned image refused: %v", err)
