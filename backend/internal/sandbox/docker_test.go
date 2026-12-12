@@ -69,6 +69,10 @@ type fakeEngine struct {
 	listFails    bool // refuse the listing of labelled containers
 	orphan1Fails bool // refuse the removal of the first labelled container
 
+	// The flow's work volume, as the fake reports it. See volume_fake_test.go.
+	volumeCreateBody []byte
+	volumeLabel      string
+
 	// The egress gateway, as the fake reports it. See gateway_test.go.
 	gatewayCreateBody []byte // body of the gateway create request
 	gatewayExecBody   []byte // body of the last command run in the gateway
@@ -89,6 +93,7 @@ func newFakeEngine() *fakeEngine {
 		bridgeGateway: "172.20.0.1",
 		waitStatus:    3,
 		gatewayHealth: "healthy",
+		volumeLabel:   "7",
 	}
 }
 
@@ -142,7 +147,7 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 
-	if f.serveGateway(w, r, path, body) {
+	if f.serveVolumes(w, r, path, body) || f.serveGateway(w, r, path, body) {
 		return
 	}
 	switch {
@@ -537,14 +542,6 @@ func TestReapFailsClosedWhenListingFails(t *testing.T) {
 	}
 	if eng.countCalls("DELETE") != 0 {
 		t.Error("nothing may be removed when the listing failed")
-	}
-}
-
-func TestFileIsNotYetSupported(t *testing.T) {
-	eng := newFakeEngine()
-	d := openForTest(t, eng)
-	if _, err := d.File(context.Background(), FileRequest{Op: FileRead, Path: "x"}); !errors.Is(err, ErrFileNotSupported) {
-		t.Fatalf("File = %v, want ErrFileNotSupported", err)
 	}
 }
 

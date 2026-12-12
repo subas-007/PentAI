@@ -26,10 +26,11 @@ var (
 	ErrBadLimit = errors.New("sandbox: resource limits must be positive and within their ceilings")
 )
 
-// digestRef accepts an optional registry (with port), a lowercase name, and a
-// sha256 digest. Anything else, including a tag, is refused. The regex is RE2, so
-// it runs in linear time.
-var digestRef = regexp.MustCompile(`^([a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?/)?[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*@sha256:[a-f0-9]{64}$`)
+// digestRef accepts a sha256 digest, either as name@sha256:<hex> with an optional registry
+// (with port) and a lowercase name, or as a bare content ID, sha256:<hex>. Both name one
+// set of bytes. Anything else, including a tag, is refused. The regex is RE2, so it runs
+// in linear time.
+var digestRef = regexp.MustCompile(`^(?:([a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?/)?[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*@)?sha256:[a-f0-9]{64}$`)
 
 // flowNetwork is the only network shape a tool may use. The driver creates each
 // flow's network under this prefix and verifies it before use. The prefix keeps

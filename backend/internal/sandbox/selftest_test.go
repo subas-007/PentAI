@@ -92,7 +92,9 @@ func TestSelfTestRefusesAProbeThatCannotRun(t *testing.T) {
 // first probe fails. The flow network must still be removed.
 func TestCheckEngineRefusesAFailedProbeAndRemovesItsFlowNetwork(t *testing.T) {
 	eng := newFakeEngine()
-	eng.update(func(f *fakeEngine) { f.netName, f.netLabel = "pentagi-flow-selftest", "selftest" })
+	eng.update(func(f *fakeEngine) {
+		f.netName, f.netLabel, f.volumeLabel = "pentagi-flow-selftest", "selftest", "selftest"
+	})
 	cli := newTestClient(t, eng)
 
 	err := CheckEngine(context.Background(), cli, string(goodImage()), testEgress())

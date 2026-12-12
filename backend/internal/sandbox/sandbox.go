@@ -26,6 +26,8 @@ var (
 
 type ExecRequest struct {
 	Command string
+	// Cwd is the directory under the work volume the command starts in. Empty means its root.
+	Cwd string
 	// Timeout is enforced by the Docker driver, which arrives in Phase 3c. Replay ignores it.
 	Timeout time.Duration
 	// OnOutput, when set, receives output as it is produced. Output past
@@ -82,6 +84,11 @@ func (r ExecRequest) Validate() error {
 		return ErrBadTimeout
 	case r.Timeout > MaxTimeout:
 		return ErrTimeoutTooLong
+	}
+	if r.Cwd != "" {
+		if _, err := CleanPath(r.Cwd); err != nil {
+			return err
+		}
 	}
 	return nil
 }

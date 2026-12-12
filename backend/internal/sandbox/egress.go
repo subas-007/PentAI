@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"regexp"
 	"strings"
 
 	"pentagi/backend/internal/scope"
@@ -117,14 +116,12 @@ func (e Egress) allowances(controlPlane []netip.Prefix) ([]netip.Prefix, error) 
 	return out, nil
 }
 
-// contentID is the form the engine reports an image's content in.
-var contentID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-
-// checkGatewayImage accepts the gateway only by digest or by content ID. A tag can move,
-// and a moving gateway could change the firewall without anyone reviewing it.
+// checkGatewayImage accepts the gateway only by digest or by content ID, the same rule the
+// tools follow. A tag can move, and a moving gateway could change the firewall without
+// anyone reviewing it.
 func checkGatewayImage(image string) error {
-	if _, err := ParseImageRef(image); err == nil || contentID.MatchString(image) {
-		return nil
+	if _, err := ParseImageRef(image); err != nil {
+		return ErrBadGatewayImage
 	}
-	return ErrBadGatewayImage
+	return nil
 }

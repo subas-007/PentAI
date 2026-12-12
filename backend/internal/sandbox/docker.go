@@ -14,6 +14,7 @@ import (
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
 	"pentagi/backend/internal/scope"
@@ -56,8 +57,6 @@ var (
 	// ErrTimeout means the command outlived its timeout. Its container is removed, which
 	// stops it, and the output it produced before then is returned with the error.
 	ErrTimeout = errors.New("sandbox: command timed out and its container was removed")
-	// ErrFileNotSupported means file operations are not available yet.
-	ErrFileNotSupported = errors.New("sandbox: file operations are not available yet")
 )
 
 const (
@@ -95,6 +94,8 @@ type DockerSandbox struct {
 	flowID       string
 	networkID    string
 	gatewayID    string
+	volumeName   string
+	volumeOwned  bool
 	controlPlane []netip.Prefix
 	pins         []scope.Pinned
 	resolver     scope.Resolver
@@ -146,12 +147,13 @@ func OpenFlow(ctx context.Context, cli *client.Client, flowID string, spec Conta
 		return nil, fmt.Errorf("sandbox: create flow network: %w", err)
 	}
 	d := &DockerSandbox{
-		cli:       cli,
-		spec:      spec,
-		flowID:    flowID,
-		networkID: res.ID,
-		pins:      egress.Pins,
-		resolver:  egress.Resolver,
+		cli:        cli,
+		spec:       spec,
+		flowID:     flowID,
+		networkID:  res.ID,
+		volumeName: "pentagi-flow-" + flowID + "-work",
+		pins:       egress.Pins,
+		resolver:   egress.Resolver,
 	}
 	if err := d.startGateway(ctx, egress); err != nil {
 		cleanup, cancel := cleanupContext(ctx)
@@ -166,6 +168,9 @@ func OpenFlow(ctx context.Context, cli *client.Client, flowID string, spec Conta
 // unfiltered. The control plane is the caller's list plus the flow bridge's own address,
 // because the engine answers on that address. An allowance that reaches either is refused.
 func (d *DockerSandbox) startGateway(ctx context.Context, egress Egress) error {
+	if err := d.createWorkVolume(ctx); err != nil {
+		return err
+	}
 	bridge, err := d.bridgeGateways(ctx)
 	if err != nil {
 		return err
@@ -189,6 +194,7 @@ func (d *DockerSandbox) startGateway(ctx context.Context, egress Egress) error {
 			CapAdd:         []string{"NET_ADMIN"},
 			SecurityOpt:    []string{"no-new-privileges:true"},
 			LogConfig:      jsonLogCap,
+			Mounts:         []mount.Mount{{Type: mount.TypeVolume, Source: d.volumeName, Target: workRoot}},
 			Resources:      container.Resources{Memory: gatewayMemory, MemorySwap: gatewayMemory, PidsLimit: &pids},
 		},
 	})
@@ -402,6 +408,7 @@ func (d *DockerSandbox) Exec(ctx context.Context, req ExecRequest) (res ExecResu
 			User:  d.spec.User,
 			// The command replaces the image's own entrypoint. Otherwise an image whose
 			// entrypoint is a tool would run that tool with our string as its arguments.
+			WorkingDir: workDir(req.Cwd),
 			Entrypoint: []string{"sh", "-c"},
 			Cmd:        []string{req.Command},
 			Labels:     map[string]string{flowLabel: d.flowID},
@@ -456,13 +463,9 @@ func (d *DockerSandbox) Exec(ctx context.Context, req ExecRequest) (res ExecResu
 	return sink.result(code), nil
 }
 
-// File is not available yet. File tools arrive with the rest of the tool set.
-func (*DockerSandbox) File(context.Context, FileRequest) (FileResult, error) {
-	return FileResult{}, ErrFileNotSupported
-}
-
-// Close removes the gateway and then the flow network. Tool containers are removed as each
-// command ends.
+// Close removes the gateway, then the flow network, then the work volume the gateway held.
+// The volume goes last, so it is never removed while a container still uses it. Tool
+// containers are removed as each command ends.
 func (d *DockerSandbox) Close(ctx context.Context) error {
 	var errs []error
 	if d.gatewayID != "" {
@@ -472,6 +475,11 @@ func (d *DockerSandbox) Close(ctx context.Context) error {
 	}
 	if _, err := d.cli.NetworkRemove(ctx, d.networkID, client.NetworkRemoveOptions{}); err != nil {
 		errs = append(errs, fmt.Errorf("sandbox: remove flow network: %w", err))
+	}
+	if d.volumeOwned {
+		if _, err := d.cli.VolumeRemove(ctx, d.volumeName, client.VolumeRemoveOptions{}); err != nil {
+			errs = append(errs, fmt.Errorf("sandbox: remove work volume: %w", err))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -506,6 +514,16 @@ func ReapFlowResources(ctx context.Context, cli *client.Client) error {
 	for _, n := range networks.Items {
 		if _, err := cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{}); err != nil {
 			errs = append(errs, fmt.Errorf("sandbox: remove network %s: %w", n.ID, err))
+		}
+	}
+	volumes, err := cli.VolumeList(ctx, client.VolumeListOptions{Filters: labelled})
+	if err != nil {
+		errs = append(errs, fmt.Errorf("sandbox: list flow volumes: %w", err))
+		return errors.Join(errs...)
+	}
+	for _, v := range volumes.Items {
+		if _, err := cli.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{}); err != nil {
+			errs = append(errs, fmt.Errorf("sandbox: remove volume %s: %w", v.Name, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -552,6 +570,7 @@ func (d *DockerSandbox) hostConfig() *container.HostConfig {
 	pids := d.spec.PidsLimit
 	return &container.HostConfig{
 		NetworkMode:    container.NetworkMode("container:" + d.gatewayID),
+		VolumesFrom:    []string{d.gatewayID + ":rw"},
 		ReadonlyRootfs: true,
 		CapDrop:        []string{"ALL"},
 		SecurityOpt:    []string{"no-new-privileges:true"},
