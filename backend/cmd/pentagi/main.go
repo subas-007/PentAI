@@ -154,6 +154,9 @@ func prepareEngine(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("reading the backend's networks: %w", err)
 	}
+	// The Docker host's own addresses are denied too. Tool traffic leaves through the engine's
+	// NAT, so the host's services are otherwise one route away from any flow.
+	controlPlane = append(controlPlane, cfg.HostAddresses...)
 	egress := sandbox.Egress{GatewayImage: cfg.DockerEgressImage, ControlPlane: controlPlane}
 	if err := sandbox.CheckEngine(ctx, cli, cfg.DockerToolImage, egress); err != nil {
 		return fmt.Errorf("tool engine failed its isolation self-test: %w", err)

@@ -116,6 +116,11 @@ services:
       #   docker build -t pentagi-egress-gateway:local deploy/egress-gateway
       #   docker save pentagi-egress-gateway:local | docker compose exec -T docker docker load
       DOCKER_EGRESS_IMAGE: sha256:06521bb1eed7d360d931b0d1f10c216cbdaa2958abd06d4f99612cb0fa008c58
+      # Every address of the machine that runs Docker, comma-separated, as IPs or prefixes:
+      # its interfaces, its bridge addresses and the host's own. No flow may reach them.
+      # Required: the backend refuses to start without it. Set it in .env, and list the
+      # addresses again when a new Docker network or interface appears on that machine.
+      DOCKER_HOST_ADDRESSES: ${DOCKER_HOST_ADDRESSES:-}
     volumes:
       - ./data/tls:/run/tls:ro
       # Only the client directory. The engine's CA and server keys stay out of this container.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,8 @@ type Config struct {
 	DockerToolImage string
 	// DockerEgressImage is the egress gateway, by digest or content ID. It enforces every flow's egress.
 	DockerEgressImage string
+	// HostAddresses are the Docker host's own addresses, which no flow may reach. Each is a prefix.
+	HostAddresses []netip.Prefix
 }
 
 // Load reads and validates the configuration. Errors name the key but never
@@ -85,6 +88,13 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 		if cfg.DockerEgressImage, err = required(getenv, "DOCKER_EGRESS_IMAGE"); err != nil {
+			return Config{}, err
+		}
+		raw, err := required(getenv, "DOCKER_HOST_ADDRESSES")
+		if err != nil {
+			return Config{}, err
+		}
+		if cfg.HostAddresses, err = parseHostAddresses(raw); err != nil {
 			return Config{}, err
 		}
 	}
@@ -175,6 +185,26 @@ func loadDocker(getenv func(string) string) (string, string, error) {
 		return "", "", err
 	}
 	return host, certPath, nil
+}
+
+// parseHostAddresses reads the Docker host's addresses, comma-separated. Each entry is an
+// address or a prefix. A bare address becomes a single-address prefix. Anything else is
+// refused, because a flow must never be allowed to reach an entry the operator meant to deny.
+func parseHostAddresses(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if p, err := netip.ParsePrefix(entry); err == nil {
+			out = append(out, p)
+			continue
+		}
+		a, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, errors.New("DOCKER_HOST_ADDRESSES must list IP addresses or prefixes, separated by commas")
+		}
+		out = append(out, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return out, nil
 }
 
 // llmRoles are the agent roles that may override the default model (spec §5).
