@@ -8,6 +8,44 @@ import (
 	"time"
 )
 
+// TestLiveSelfTestPassesOnARealEngine runs the isolation self-test on a real container.
+// Like the test below, it is skipped unless the environment names an engine.
+func TestLiveSelfTestPassesOnARealEngine(t *testing.T) {
+	host := os.Getenv("PENTAGI_LIVE_DOCKER")
+	certs := os.Getenv("PENTAGI_LIVE_CERTS")
+	image := os.Getenv("PENTAGI_LIVE_IMAGE")
+	if host == "" || certs == "" || image == "" {
+		t.Skip("set PENTAGI_LIVE_DOCKER, PENTAGI_LIVE_CERTS and PENTAGI_LIVE_IMAGE to run against a real engine")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	cli, err := NewEngineClient(host, certs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := ParseImageRef(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := NewContainerSpec(ref, "pentagi-flow-selftest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenFlow(ctx, cli, "selftest", spec, mustAllowlist(t, ref))
+	if err != nil {
+		t.Fatalf("OpenFlow = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := d.Close(context.Background()); err != nil {
+			t.Errorf("close the self-test flow: %v", err)
+		}
+	})
+	if err := SelfTest(ctx, d); err != nil {
+		t.Fatalf("SelfTest on a real container = %v", err)
+	}
+}
+
 // TestLiveFlowRunsCommandsOnARealEngine drives a real Docker Engine through the driver.
 // It is skipped unless the environment names the engine, so CI stays deterministic. The
 // engine must already hold the image, which must be digest-pinned and on the allowlist.

@@ -79,10 +79,9 @@ func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
 		slog.Info("bootstrap admin created; it must change its password at first sign-in", "username", cfg.AdminUser)
 	}
 
-	// Leftovers from an earlier backend are cleared before anything is served. A failure
-	// here keeps the server down, because a leftover container would run without limits.
+	// The engine is prepared before anything is served. A failure keeps the server down.
 	if cfg.DockerHost != "" {
-		if err := reapFlows(ctx, cfg); err != nil {
+		if err := prepareEngine(ctx, cfg); err != nil {
 			return err
 		}
 	}
@@ -128,20 +127,29 @@ func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
 	return nil
 }
 
-// reapFlows clears the containers and networks an earlier backend left running.
-func reapFlows(ctx context.Context, cfg config.Config) error {
+// engineTimeout bounds the startup checks on the tool engine.
+const engineTimeout = 2 * time.Minute
+
+// prepareEngine clears the containers and networks an earlier backend left running, then
+// proves the engine isolates a tool container. Leftovers would run without limits, and an
+// engine that cannot isolate must take no work.
+func prepareEngine(ctx context.Context, cfg config.Config) error {
 	cli, err := sandbox.NewEngineClient(cfg.DockerHost, cfg.DockerCertPath)
 	if err != nil {
 		return fmt.Errorf("connecting to the tool engine: %w", err)
 	}
 	defer func() { _ = cli.Close() }()
 
-	reapCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, engineTimeout)
 	defer cancel()
-	if err := sandbox.ReapFlowResources(reapCtx, cli); err != nil {
+	if err := sandbox.ReapFlowResources(ctx, cli); err != nil {
 		return fmt.Errorf("clearing leftover flow resources: %w", err)
 	}
 	slog.Info("leftover flow resources cleared")
+	if err := sandbox.CheckEngine(ctx, cli, cfg.DockerToolImage); err != nil {
+		return fmt.Errorf("tool engine failed its isolation self-test: %w", err)
+	}
+	slog.Info("tool engine passed its isolation self-test")
 	return nil
 }
 

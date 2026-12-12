@@ -37,6 +37,8 @@ type Config struct {
 	DockerHost string
 	// DockerCertPath holds the CA and the client certificate and key for DockerHost.
 	DockerCertPath string
+	// DockerToolImage is the digest-pinned image the startup isolation self-test runs in.
+	DockerToolImage string
 }
 
 // Load reads and validates the configuration. Errors name the key but never
@@ -75,6 +77,11 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.DockerHost, cfg.DockerCertPath, err = loadDocker(getenv); err != nil {
 		return Config{}, err
+	}
+	if cfg.DockerHost != "" {
+		if cfg.DockerToolImage, err = required(getenv, "DOCKER_TOOL_IMAGE"); err != nil {
+			return Config{}, err
+		}
 	}
 	if cfg.UseTLS {
 		if cfg.TLSCertPath, err = required(getenv, "SERVER_TLS_CERT_PATH"); err != nil {

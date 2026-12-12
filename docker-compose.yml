@@ -58,17 +58,16 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # The tool engine: rootless Docker 29.10.2, pinned by digest. Every flow's tool
-  # containers run inside it, so the host's Docker socket is never mounted anywhere.
-  # It needs --privileged, because Docker documents that flag as required for rootless
-  # Docker-in-Docker: it lets this container run nested containers without seccomp,
-  # AppArmor and mount masks applied to it. That is the one privileged piece of the
-  # stack. It publishes no ports, so only services on this network reach it, and only
-  # with the client certificate in the docker-certs volume.
+  # The tool engine: Docker 29.10.2 (rootful, docker:29-dind), pinned by digest. Every
+  # flow's tool containers run inside it, so the host's Docker socket is never mounted.
+  # It needs --privileged to run nested containers with cgroup limits. The rootless
+  # variant was tried first and silently ignored memory and process limits, which the
+  # self-test caught. It publishes no ports, so only services on this network reach it,
+  # and only with the client certificate in the docker-certs volume.
   docker:
-    image: docker@sha256:050be9f76fef6484506bdafa3ff56fe4632d37dbc0c6ae961cf85be06a89da1a
-    # The wrapper keeps the client key at 0640, readable through group 1000, which the
-    # backend joins below. Without it the image's own script makes the key 0644.
+    image: docker@sha256:4dda1d83098d4c558ba4699e172b396c85b8c1f93e2f7bd8ad58ab266d902b34
+    # The wrapper gives the client key to root and group 65532, the backend's group, with
+    # mode 0640. Without it the image's own script makes the key world-readable.
     entrypoint: ["sh", "/usr/local/bin/pentagi-engine-entrypoint.sh"]
     privileged: true
     environment:
@@ -76,11 +75,11 @@ services:
       # name `docker` is in the server certificate, so the backend uses tcp://docker:2376.
       DOCKER_TLS_CERTDIR: /certs
     volumes:
-      - docker-data:/home/rootless/.local/share/docker
+      - docker-data:/var/lib/docker
       - docker-certs:/certs
       - ./deploy/docker-engine/entrypoint.sh:/usr/local/bin/pentagi-engine-entrypoint.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "DOCKER_HOST=unix:///run/user/1000/docker.sock docker info >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "docker info >/dev/null 2>&1"]
       interval: 5s
       timeout: 10s
       retries: 40
@@ -108,10 +107,19 @@ services:
       # The tool engine, over TLS only. The client certificate is read from docker-certs,
       # which only this service and the engine mount.
       DOCKER_HOST: tcp://docker:2376
-      DOCKER_CERT_PATH: /run/docker-certs/client
+      DOCKER_CERT_PATH: /run/docker-certs
+      # The image the startup self-test runs in. The driver never pulls, so pull it into the
+      # engine once: docker compose exec docker docker pull <this image>
+      DOCKER_TOOL_IMAGE: docker.io/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
     volumes:
       - ./data/tls:/run/tls:ro
-      - docker-certs:/run/docker-certs:ro
+      # Only the client directory. The engine's CA and server keys stay out of this container.
+      - type: volume
+        source: docker-certs
+        target: /run/docker-certs
+        read_only: true
+        volume:
+          subpath: client
     ports:
       # Loopback only: put a TLS reverse proxy or VPN in front before any remote use.
       # BACKEND_HOST_PORT changes the host port when 8443 is taken on the machine.
@@ -120,10 +128,6 @@ services:
     tmpfs:
       - /tmp
     user: "65532:65532"
-    # Joins the engine's group, so it can read the client certificate and key the
-    # engine writes with group read only.
-    group_add:
-      - "1000"
     depends_on:
       postgres:
         condition: service_healthy

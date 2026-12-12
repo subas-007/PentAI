@@ -2,11 +2,12 @@ package config
 
 import "testing"
 
-// withDocker is validEnv plus a tool-engine setting.
+// withDocker is validEnv plus a tool engine and the tool image it needs.
 func withDocker(host, certPath string) map[string]string {
 	env := validEnv()
 	env["DOCKER_HOST"] = host
 	env["DOCKER_CERT_PATH"] = certPath
+	env["DOCKER_TOOL_IMAGE"] = toolImage
 	return env
 }
 

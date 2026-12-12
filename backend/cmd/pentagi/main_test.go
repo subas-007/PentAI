@@ -110,3 +110,19 @@ func TestRunRefusesAWeakAdminPasswordOnFirstStart(t *testing.T) {
 		t.Errorf("run() with a weak admin password = %v, want ErrPasswordPolicy", err)
 	}
 }
+
+// With a tool engine configured, startup must refuse to serve when the engine cannot
+// be prepared. Here the engine's certificates are missing.
+func TestRunServesNothingWhenTheToolEngineCannotBePrepared(t *testing.T) {
+	databaseURL := testdb.URL(t)
+	testdb.Fresh(t, store.Up)
+	cfg := smokeConfig(t, databaseURL)
+	cfg.DockerHost = "tcp://127.0.0.1:2376"
+	cfg.DockerCertPath = t.TempDir() // holds no certificates
+	ln := listen(t)
+
+	err := run(context.Background(), cfg, ln)
+	if err == nil || !strings.Contains(err.Error(), "connecting to the tool engine") {
+		t.Fatalf("run() with unusable engine certificates = %v, want the engine refused before serving", err)
+	}
+}
