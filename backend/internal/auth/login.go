@@ -16,9 +16,10 @@ import (
 // a locked account alike, so the response reveals nothing about accounts.
 var ErrInvalidCredentials = errors.New("invalid username or password")
 
-// ErrBusy means too many password checks are running, so this one was refused
-// before it touched the account. It is not counted against the account, but it
-// is counted against its source address.
+// ErrBusy means the server is at a limit, so this attempt was refused before it
+// touched the account. It is never counted against the account. A refusal for
+// want of a password-check slot still counts against its source address. A
+// refusal at the database gate does not, because it never reached the database.
 var ErrBusy = errors.New("auth: too many sign-in checks in progress, try again shortly")
 
 // User is an account that passed authentication.
@@ -41,23 +42,30 @@ const (
 	maxAuditActor = 64
 	// maxConcurrentVerifies bounds memory: each Argon2 check allocates 64 MiB.
 	maxConcurrentVerifies = 4
+	// maxAddressChecks bounds the sign-in requests that query the throttle table at
+	// once. Beyond it a request is refused before any query, so a flood cannot fill
+	// the connection pool, and the refused request is not counted.
+	maxAddressChecks = 2
 )
 
 // verifySlots holds one token per password check that is running.
 var verifySlots = make(chan struct{}, maxConcurrentVerifies)
 
-// acquireVerify takes a slot for one password check, or reports false when all are taken.
-func acquireVerify() bool {
+// addressSlots holds one token per sign-in request that is querying the throttle table.
+var addressSlots = make(chan struct{}, maxAddressChecks)
+
+// tryAcquire takes a slot from sem without waiting. It reports false when all are taken.
+func tryAcquire(sem chan struct{}) bool {
 	select {
-	case verifySlots <- struct{}{}:
+	case sem <- struct{}{}:
 		return true
 	default:
 		return false
 	}
 }
 
-func releaseVerify() {
-	<-verifySlots
+func releaseSlot(sem chan struct{}) {
+	<-sem
 }
 
 // dummyHash is a real Argon2id hash of a random secret that nobody knows.
@@ -76,10 +84,10 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 	if err := admitAddress(ctx, pool, actor, sourceIP); err != nil {
 		return User{}, err
 	}
-	if !acquireVerify() {
+	if !tryAcquire(verifySlots) {
 		return User{}, ErrBusy
 	}
-	defer releaseVerify()
+	defer releaseSlot(verifySlots)
 
 	var u User
 	var hash string
@@ -137,6 +145,10 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 // admitAddress counts one attempt against its source address, across all
 // accounts, and refuses it once the address is over its cap.
 func admitAddress(ctx context.Context, pool *pgxpool.Pool, actor, sourceIP string) error {
+	if !tryAcquire(addressSlots) {
+		return ErrBusy
+	}
+	defer releaseSlot(addressSlots)
 	accepted, lockedNow, err := reserve(ctx, pool, "ip", addressSubject(sourceIP), maxAttemptsFromIP)
 	if err != nil {
 		return err

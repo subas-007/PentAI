@@ -50,10 +50,10 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 	if err := admitAddress(ctx, pool, username, sourceIP); err != nil {
 		return 0, err
 	}
-	if !acquireVerify() {
+	if !tryAcquire(verifySlots) {
 		return 0, ErrBusy
 	}
-	defer releaseVerify()
+	defer releaseSlot(verifySlots)
 	key := accountSubject(username, sourceIP)
 	accepted, lockedNow, err := reserve(ctx, pool, "account_ip", key, maxFailedLogins)
 	if err != nil {

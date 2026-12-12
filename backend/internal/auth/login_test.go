@@ -272,6 +272,11 @@ func TestAuthenticateLetsOnlyFiveGuessesThroughAParallelBurst(t *testing.T) {
 	if n := verifies.Load(); n > maxFailedLogins {
 		t.Errorf("password checks = %d, want at most %d", n, maxFailedLogins)
 	}
+	// The database gate may refuse part of the burst before it is counted, so top up
+	// with sequential guesses until the account locks.
+	for i := 0; i < maxFailedLogins; i++ {
+		_, _ = Authenticate(context.Background(), pool, "admin", "wrong password here", loginIP)
+	}
 	if _, err := Authenticate(context.Background(), pool, "admin", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("correct password after the burst = %v, want ErrInvalidCredentials (locked)", err)
 	}
@@ -284,17 +289,43 @@ func TestAuthenticateRefusesWhenTheVerifyLimitIsFull(t *testing.T) {
 	for i := 0; i < maxConcurrentVerifies; i++ {
 		verifySlots <- struct{}{}
 	}
-	t.Cleanup(func() {
-		for len(verifySlots) > 0 {
-			<-verifySlots
-		}
-	})
+	t.Cleanup(func() { drainSlots(verifySlots) })
 
 	if _, err := Authenticate(context.Background(), pool, "admin", testPassword, loginIP); !errors.Is(err, ErrBusy) {
 		t.Errorf("Authenticate with no free slot = %v, want ErrBusy", err)
 	}
 	if n := failedLogins(t, pool, "admin"); n != 0 {
 		t.Errorf("a refused check was counted as a failed login: failed_logins = %d", n)
+	}
+}
+
+// drainSlots frees every slot in sem, so a test leaves no slot taken for the next one.
+func drainSlots(sem chan struct{}) {
+	for len(sem) > 0 {
+		<-sem
+	}
+}
+
+// A flood beyond the database gate is refused before it queries anything, so it
+// cannot fill the connection pool, and the refused attempt is not counted.
+func TestSignInsBeyondTheDatabaseGateAreRefusedWithoutQuerying(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < maxAddressChecks; i++ {
+		addressSlots <- struct{}{}
+	}
+	t.Cleanup(func() { drainSlots(addressSlots) })
+
+	if _, err := Authenticate(ctx, pool, "admin", "wrong password here", loginIP); !errors.Is(err, ErrBusy) {
+		t.Fatalf("attempt with the database gate full = %v, want ErrBusy", err)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_throttles`).Scan(&rows); err != nil {
+		t.Fatalf("counting throttle rows: %v", err)
+	}
+	if rows != 0 {
+		t.Errorf("throttle rows = %d, want none: the refused attempt must not reach the database", rows)
 	}
 }
 
@@ -346,20 +377,14 @@ func TestBusyAttemptsCountAgainstTheAddress(t *testing.T) {
 	for i := 0; i < maxConcurrentVerifies; i++ {
 		verifySlots <- struct{}{}
 	}
-	t.Cleanup(func() {
-		for len(verifySlots) > 0 {
-			<-verifySlots
-		}
-	})
+	t.Cleanup(func() { drainSlots(verifySlots) })
 
 	for i := 0; i < maxAttemptsFromIP-1; i++ {
 		if _, err := Authenticate(ctx, pool, "admin", "wrong password here", loginIP); !errors.Is(err, ErrBusy) {
 			t.Fatalf("attempt %d with no free slot = %v, want ErrBusy", i+1, err)
 		}
 	}
-	for len(verifySlots) > 0 {
-		<-verifySlots
-	}
+	drainSlots(verifySlots)
 	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); !errors.Is(err, ErrInvalidCredentials) {
 		t.Errorf("correct password after the busy flood = %v, want ErrInvalidCredentials (address capped)", err)
 	}
