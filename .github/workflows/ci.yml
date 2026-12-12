@@ -84,6 +84,7 @@ jobs:
     env:
       # Placeholders for the config check only. Nothing is started.
       POSTGRES_PASSWORD: ci-placeholder
+      POSTGRES_APP_PASSWORD: ci-placeholder
       REDIS_PASSWORD: ci-placeholder
       ADMIN_PASSWORD: ci-placeholder
     steps:
