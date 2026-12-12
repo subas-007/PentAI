@@ -3,6 +3,11 @@
 # least-privileged runtime role the server connects as. Migrations still run as
 # the owner, POSTGRES_USER, and the grants for this role come from migrations 0003 and 0004.
 set -eu
+# Compose refuses an empty value too; this check keeps the script safe when run by hand.
+if [ -z "${POSTGRES_APP_PASSWORD:-}" ]; then
+  echo "POSTGRES_APP_PASSWORD is empty: refusing to create the runtime role" >&2
+  exit 1
+fi
 psql -v ON_ERROR_STOP=1 \
   -v dbname="$POSTGRES_DB" \
   --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'EOSQL'

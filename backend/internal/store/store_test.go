@@ -145,16 +145,47 @@ func TestAuditOutcomeIsRestrictedToSuccessOrFailure(t *testing.T) {
 	}
 }
 
+// createRuntimeRole makes pentagi_app exist before migrating, so the grants in
+// migrations 0003 and 0004 apply, as they do on a real deployment.
+func createRuntimeRole(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pentagi_app') THEN CREATE ROLE pentagi_app NOLOGIN; END IF; END $$`); err != nil {
+		t.Fatalf("creating the runtime role: %v", err)
+	}
+}
+
+// The server's audit insert must succeed as the runtime role itself, not only
+// appear in the catalogue. This runs the statement auth.Audit uses.
+func TestRuntimeRoleCanWriteAnAuditRowAsItself(t *testing.T) {
+	databaseURL := testdb.URL(t)
+	pool := testdb.Pool(t, databaseURL)
+	ctx := context.Background()
+	createRuntimeRole(t, pool)
+	resetDB(t, databaseURL)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("beginning transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL ROLE pentagi_app`); err != nil {
+		t.Fatalf("assuming the runtime role: %v", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO audit_events (actor, action, outcome, source_ip) VALUES ($1, $2, $3, NULLIF($4, '')::inet)`,
+		"admin", "auth.login", "success", "203.0.113.7"); err != nil {
+		t.Fatalf("pentagi_app cannot write an audit row: %v", err)
+	}
+}
+
 // The runtime role gets only what the server uses: it may append audit rows with
 // the columns it sets itself, and it cannot rewrite, read or truncate the trail.
 func TestRuntimeRoleCanAppendToTheAuditTrailButNotRewriteIt(t *testing.T) {
 	databaseURL := testdb.URL(t)
 	pool := testdb.Pool(t, databaseURL)
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx,
-		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pentagi_app') THEN CREATE ROLE pentagi_app NOLOGIN; END IF; END $$`); err != nil {
-		t.Fatalf("creating the runtime role: %v", err)
-	}
+	createRuntimeRole(t, pool)
 	resetDB(t, databaseURL)
 
 	for _, tc := range []struct {
