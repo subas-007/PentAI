@@ -31,7 +31,7 @@ func NewMock(script ...Response) *Mock {
 	return &Mock{script: script}
 }
 
-func (m *Mock) Complete(ctx context.Context, messages []Message, tools []ToolSchema, model string) (Response, error) {
+func (m *Mock) Complete(ctx context.Context, messages []Message, tools []ToolSchema, opts Options) (Response, error) {
 	if err := ctx.Err(); err != nil {
 		return Response{}, err
 	}
@@ -40,13 +40,16 @@ func (m *Mock) Complete(ctx context.Context, messages []Message, tools []ToolSch
 	m.calls = append(m.calls, Call{
 		Messages: slices.Clone(messages),
 		Tools:    slices.Clone(tools),
-		Model:    model,
+		Model:    opts.Model,
 	})
 	if len(m.script) == 0 {
 		return Response{}, ErrScriptExhausted
 	}
 	next := m.script[0]
 	m.script = m.script[1:]
+	if opts.OnText != nil && next.Content != "" {
+		opts.OnText(next.Content)
+	}
 	return next, nil
 }
 

@@ -8,6 +8,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"pentagi/backend/internal/llm"
 )
 
 const (
@@ -29,6 +31,8 @@ type Config struct {
 	TLSKeyPath           string
 	// SPADir is the built web UI; empty serves the API only.
 	SPADir string
+	// LLM is the chat-model endpoint. An empty BaseURL means none is configured.
+	LLM LLM
 }
 
 // Load reads and validates the configuration. Errors name the key but never
@@ -60,6 +64,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.SPADir, err = optional(getenv, "SPA_DIR", ""); err != nil {
+		return Config{}, err
+	}
+	if cfg.LLM, err = loadLLM(getenv); err != nil {
 		return Config{}, err
 	}
 	if cfg.UseTLS {
@@ -131,6 +138,67 @@ func parseListenAddr(addr string) (string, error) {
 		return "", errors.New("SERVER_LISTEN_ADDR has an invalid port")
 	}
 	return host, nil
+}
+
+// llmRoles are the agent roles that may override the default model (spec §5).
+var llmRoles = []string{
+	"PRIMARY", "ASSISTANT", "PENTESTER", "CODER", "INSTALLER", "SEARCHER", "ENRICHER",
+	"MEMORIST", "GENERATOR", "REFINER", "REPORTER", "ADVISER", "REFLECTOR", "PLANNER",
+}
+
+// LLM is the chat-model endpoint and the model each agent role runs on.
+type LLM struct {
+	BaseURL string
+	APIKey  llm.Secret
+	// Model runs every role that has no entry in RoleModels.
+	Model      string
+	RoleModels map[string]string // keyed by role name, e.g. "PENTESTER"
+}
+
+// ModelFor returns the model an agent role runs on.
+func (l LLM) ModelFor(role string) string {
+	if m, ok := l.RoleModels[role]; ok {
+		return m
+	}
+	return l.Model
+}
+
+// loadLLM reads the optional chat-model setting. With no LLM_SERVER_URL the
+// server starts without a model, and the other LLM keys are not read.
+func loadLLM(getenv func(string) string) (LLM, error) {
+	base, err := optional(getenv, "LLM_SERVER_URL", "")
+	if err != nil || base == "" {
+		return LLM{}, err
+	}
+	if _, err := llm.ParseEndpoint(base); err != nil {
+		return LLM{}, fmt.Errorf("LLM_SERVER_URL: %w", err)
+	}
+	apiType, err := optional(getenv, "LLM_SERVER_API_TYPE", "openai")
+	if err != nil {
+		return LLM{}, err
+	}
+	if apiType != "openai" {
+		return LLM{}, errors.New("LLM_SERVER_API_TYPE must be openai")
+	}
+	key, err := required(getenv, "LLM_SERVER_KEY")
+	if err != nil {
+		return LLM{}, err
+	}
+	model, err := required(getenv, "LLM_MODEL")
+	if err != nil {
+		return LLM{}, err
+	}
+	roles := map[string]string{}
+	for _, role := range llmRoles {
+		m, err := optional(getenv, "LLM_MODEL_"+role, "")
+		if err != nil {
+			return LLM{}, err
+		}
+		if m != "" {
+			roles[role] = m
+		}
+	}
+	return LLM{BaseURL: base, APIKey: llm.Secret(key), Model: model, RoleModels: roles}, nil
 }
 
 // isLoopback is true only for a literal loopback IP or the name localhost.

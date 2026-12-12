@@ -11,11 +11,11 @@ func TestMockReturnsScriptInOrder(t *testing.T) {
 		Response{StopReason: StopToolCalls},
 		Response{StopReason: StopEnd, Content: "done"},
 	)
-	first, err := m.Complete(context.Background(), nil, nil, "mock")
+	first, err := m.Complete(context.Background(), nil, nil, Options{Model: "mock"})
 	if err != nil || first.StopReason != StopToolCalls {
 		t.Fatalf("first = %+v, err = %v; want tool_calls", first, err)
 	}
-	second, err := m.Complete(context.Background(), nil, nil, "mock")
+	second, err := m.Complete(context.Background(), nil, nil, Options{Model: "mock"})
 	if err != nil || second.Content != "done" {
 		t.Fatalf("second = %+v, err = %v; want content done", second, err)
 	}
@@ -23,7 +23,7 @@ func TestMockReturnsScriptInOrder(t *testing.T) {
 
 func TestMockFailsWhenScriptExhausted(t *testing.T) {
 	m := NewMock()
-	_, err := m.Complete(context.Background(), nil, nil, "mock")
+	_, err := m.Complete(context.Background(), nil, nil, Options{Model: "mock"})
 	if !errors.Is(err, ErrScriptExhausted) {
 		t.Fatalf("err = %v, want ErrScriptExhausted", err)
 	}
@@ -32,7 +32,7 @@ func TestMockFailsWhenScriptExhausted(t *testing.T) {
 func TestMockRecordsCallsAndHonoursCancellation(t *testing.T) {
 	m := NewMock(Response{StopReason: StopEnd})
 	msgs := []Message{{Role: RoleUser, Content: "hi"}}
-	if _, err := m.Complete(context.Background(), msgs, nil, "model-a"); err != nil {
+	if _, err := m.Complete(context.Background(), msgs, nil, Options{Model: "model-a"}); err != nil {
 		t.Fatal(err)
 	}
 	calls := m.Calls()
@@ -42,7 +42,7 @@ func TestMockRecordsCallsAndHonoursCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := m.Complete(ctx, nil, nil, "model-a"); !errors.Is(err, context.Canceled) {
+	if _, err := m.Complete(ctx, nil, nil, Options{Model: "model-a"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled err = %v, want context.Canceled", err)
 	}
 }

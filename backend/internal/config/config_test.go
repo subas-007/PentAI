@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -52,7 +53,7 @@ func TestLoadAcceptsValidTLSConfig(t *testing.T) {
 		TLSCertPath:          "/run/secrets/cert.pem",
 		TLSKeyPath:           "/run/secrets/key.pem",
 	}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load() = %+v, want %+v", cfg, want)
 	}
 }

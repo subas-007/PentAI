@@ -48,7 +48,7 @@ var terminalTool = llm.ToolSchema{
 func runAgent(ctx context.Context, p llm.Provider, sb sandbox.Sandbox, objective string) (string, error) {
 	msgs := []llm.Message{{Role: llm.RoleUser, Content: objective}}
 	for range maxRounds {
-		resp, err := p.Complete(ctx, msgs, []llm.ToolSchema{terminalTool}, "mock-model")
+		resp, err := p.Complete(ctx, msgs, []llm.ToolSchema{terminalTool}, llm.Options{Model: "mock-model"})
 		if err != nil {
 			return "", err
 		}

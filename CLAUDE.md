@@ -11,3 +11,4 @@
 ## Key decisions
 - [0001 Least-privilege database roles](docs/adr/0001-least-privilege-database-roles.md): the server runs as `pentagi_app`; migrations run as the owner; the audit trail is append-only for the server.
 - [0002 Sign-in throttling](docs/adr/0002-sign-in-throttling.md): per-account-and-address lock, per-address cap, break-glass unlock. Known gap: behind a reverse proxy every client shares one address bucket until `TRUSTED_PROXIES` exists.
+- [0003 OpenAI-compatible adapter](docs/adr/0003-openai-compatible-adapter.md): standard-library HTTP, streamed replies through a callback, https-only endpoints with loopback http allowed, no redirects, status-only errors. Not yet wired into the server; the agent loop arrives in Phase 4.
