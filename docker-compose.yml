@@ -67,6 +67,9 @@ services:
   # with the client certificate in the docker-certs volume.
   docker:
     image: docker@sha256:050be9f76fef6484506bdafa3ff56fe4632d37dbc0c6ae961cf85be06a89da1a
+    # The wrapper keeps the client key at 0640, readable through group 1000, which the
+    # backend joins below. Without it the image's own script makes the key 0644.
+    entrypoint: ["sh", "/usr/local/bin/pentagi-engine-entrypoint.sh"]
     privileged: true
     environment:
       # At first start the engine writes its CA and certificates into docker-certs. The
@@ -75,6 +78,7 @@ services:
     volumes:
       - docker-data:/home/rootless/.local/share/docker
       - docker-certs:/certs
+      - ./deploy/docker-engine/entrypoint.sh:/usr/local/bin/pentagi-engine-entrypoint.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "DOCKER_HOST=unix:///run/user/1000/docker.sock docker info >/dev/null 2>&1"]
       interval: 5s
@@ -110,11 +114,16 @@ services:
       - docker-certs:/run/docker-certs:ro
     ports:
       # Loopback only: put a TLS reverse proxy or VPN in front before any remote use.
-      - "127.0.0.1:8443:8443"
+      # BACKEND_HOST_PORT changes the host port when 8443 is taken on the machine.
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8443}:8443"
     read_only: true
     tmpfs:
       - /tmp
     user: "65532:65532"
+    # Joins the engine's group, so it can read the client certificate and key the
+    # engine writes with group read only.
+    group_add:
+      - "1000"
     depends_on:
       postgres:
         condition: service_healthy
