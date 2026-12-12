@@ -185,6 +185,37 @@ func (d *DockerSandbox) Close(ctx context.Context) error {
 	return nil
 }
 
+// ReapFlowResources removes every container and network the driver labelled. A backend
+// that stopped before its cleanup ran leaves them behind, and nothing else removes them.
+// Call it before accepting work, and when halting all flows. Containers go first,
+// because the daemon will not remove a network that still has containers on it. Each
+// failure is reported, and one failure does not stop the rest, so a leftover is never
+// silent.
+func ReapFlowResources(ctx context.Context, cli *client.Client) error {
+	labelled := client.Filters{"label": {flowLabel: true}}
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: labelled})
+	if err != nil {
+		return fmt.Errorf("sandbox: list flow containers: %w", err)
+	}
+	var errs []error
+	for _, c := range containers.Items {
+		if err := removeContainer(ctx, cli, c.ID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	networks, err := cli.NetworkList(ctx, client.NetworkListOptions{Filters: labelled})
+	if err != nil {
+		errs = append(errs, fmt.Errorf("sandbox: list flow networks: %w", err))
+		return errors.Join(errs...)
+	}
+	for _, n := range networks.Items {
+		if _, err := cli.NetworkRemove(ctx, n.ID, client.NetworkRemoveOptions{}); err != nil {
+			errs = append(errs, fmt.Errorf("sandbox: remove network %s: %w", n.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // checkRuntime refuses a daemon that cannot give the isolation this driver relies on:
 // an engine older than 28, which lacks the isolated gateway mode, or one without
 // seccomp, which spec §12 requires. An engine version that cannot be read is refused.
@@ -276,8 +307,14 @@ func (d *DockerSandbox) exitCode(ctx context.Context, id string) (int, error) {
 func (d *DockerSandbox) remove(id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 	defer cancel()
-	if _, err := d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil {
-		return fmt.Errorf("sandbox: remove container: %w", err)
+	return removeContainer(ctx, d.cli, id)
+}
+
+// removeContainer deletes a container and its anonymous volumes, with force, so a
+// container that is still running is stopped first.
+func removeContainer(ctx context.Context, cli *client.Client, id string) error {
+	if _, err := cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil {
+		return fmt.Errorf("sandbox: remove container %s: %w", id, err)
 	}
 	return nil
 }

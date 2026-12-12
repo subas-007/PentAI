@@ -30,6 +30,13 @@ func frame(w io.Writer, stream byte, data string) {
 	_, _ = io.WriteString(w, data)
 }
 
+// refuse answers a request the way the Engine does when it refuses one: a 500 with a
+// message in the body.
+func refuse(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = io.WriteString(w, `{"message":"daemon refused"}`)
+}
+
 // fakeEngine stands in for the Docker Engine API on loopback. It records every call
 // with its query string, so tests can check the parameters the driver sends, and it
 // answers the few endpoints the driver uses. No daemon is used.
@@ -53,6 +60,9 @@ type fakeEngine struct {
 	hangLogs       bool // send one frame of output, then keep the log stream open
 	removeFails    bool // refuse the container removal
 	createWarnings bool // the daemon reports that it ignored a setting
+
+	listFails    bool // refuse the listing of labelled containers
+	orphan1Fails bool // refuse the removal of the first labelled container
 }
 
 var apiVersion = regexp.MustCompile(`^/v[0-9.]+`)
@@ -172,10 +182,34 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"StatusCode":3}`)
 	case r.Method == http.MethodDelete && path == "/containers/c1":
 		if removeFails {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = io.WriteString(w, `{"message":"daemon refused"}`)
+			refuse(w)
 			return
 		}
+		w.WriteHeader(http.StatusNoContent)
+	// Labelled resources left behind by an earlier backend, for the reaper.
+	case r.Method == http.MethodGet && path == "/containers/json":
+		f.mu.Lock()
+		fail := f.listFails
+		f.mu.Unlock()
+		if fail {
+			refuse(w)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"Id":"orphan1"},{"Id":"orphan2"}]`)
+	case r.Method == http.MethodDelete && path == "/containers/orphan1":
+		f.mu.Lock()
+		fail := f.orphan1Fails
+		f.mu.Unlock()
+		if fail {
+			refuse(w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodDelete && path == "/containers/orphan2":
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && path == "/networks":
+		_, _ = io.WriteString(w, `[{"Id":"net9","Name":"pentagi-flow-9"}]`)
+	case r.Method == http.MethodDelete && path == "/networks/net9":
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -443,6 +477,48 @@ func TestCloseRemovesTheFlowNetwork(t *testing.T) {
 	}
 	if eng.countCalls("DELETE /networks/net1") != 1 {
 		t.Error("the flow network was not removed")
+	}
+}
+
+func TestReapRemovesEveryLabelledContainerAndNetwork(t *testing.T) {
+	eng := newFakeEngine()
+	cli := newTestClient(t, eng)
+	if err := ReapFlowResources(context.Background(), cli); err != nil {
+		t.Fatalf("ReapFlowResources = %v", err)
+	}
+	if eng.countCalls("GET /containers/json", "all=1", "pentagi.flow") != 1 {
+		t.Error("containers must be listed, stopped ones included, filtered by the flow label")
+	}
+	if eng.countCalls("DELETE /containers/orphan1", "force=1") != 1 || eng.countCalls("DELETE /containers/orphan2", "force=1") != 1 {
+		t.Error("every labelled container must be removed with force")
+	}
+	if eng.countCalls("GET /networks", "pentagi.flow") != 1 || eng.countCalls("DELETE /networks/net9") != 1 {
+		t.Error("every labelled network must be listed and removed")
+	}
+}
+
+func TestReapReportsEveryFailureAndStillRemovesTheRest(t *testing.T) {
+	eng := newFakeEngine()
+	eng.update(func(f *fakeEngine) { f.orphan1Fails = true })
+	cli := newTestClient(t, eng)
+	err := ReapFlowResources(context.Background(), cli)
+	if err == nil || !strings.Contains(err.Error(), "orphan1") {
+		t.Fatalf("ReapFlowResources = %v, want the failing container named", err)
+	}
+	if eng.countCalls("DELETE /containers/orphan2") != 1 || eng.countCalls("DELETE /networks/net9") != 1 {
+		t.Error("one failure must not stop the rest of the cleanup")
+	}
+}
+
+func TestReapFailsClosedWhenListingFails(t *testing.T) {
+	eng := newFakeEngine()
+	eng.update(func(f *fakeEngine) { f.listFails = true })
+	cli := newTestClient(t, eng)
+	if err := ReapFlowResources(context.Background(), cli); err == nil {
+		t.Fatal("ReapFlowResources = nil, want an error when the listing fails")
+	}
+	if eng.countCalls("DELETE") != 0 {
+		t.Error("nothing may be removed when the listing failed")
 	}
 }
 
