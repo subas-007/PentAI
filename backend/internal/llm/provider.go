@@ -1,7 +1,6 @@
 // Package llm is the provider-agnostic model interface (spec §9). Agents call
-// Provider.Complete; each adapter translates to one vendor API. Phase 0 ships
-// only the interface and a scripted mock. Streaming and Options arrive with
-// the first real adapter in Phase 2.
+// Provider.Complete; each adapter translates to one vendor API. The OpenAI-
+// compatible adapter is in openai.go; the scripted mock serves the tests.
 package llm
 
 import (
@@ -52,7 +51,14 @@ type Response struct {
 	StopReason StopReason
 }
 
+// Options controls one call. OnText, when set, receives each text fragment as
+// the model writes it; the complete reply still comes back in Response.
+type Options struct {
+	Model  string
+	OnText func(delta string)
+}
+
 // Provider is the one call every model adapter implements.
 type Provider interface {
-	Complete(ctx context.Context, messages []Message, tools []ToolSchema, model string) (Response, error)
+	Complete(ctx context.Context, messages []Message, tools []ToolSchema, opts Options) (Response, error)
 }

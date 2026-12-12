@@ -1,5 +1,6 @@
-# Phase 0 CI. Every test uses the mock LLM and the replay sandbox, so this
-# workflow never sends traffic to a target.
+# CI. Tests use the mock LLM and the replay sandbox, so this workflow never
+# sends traffic to a target. Database tests run against a throwaway Postgres
+# service container, never a shared database.
 name: ci
 
 on:
@@ -16,6 +17,21 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        # Same digest as backend/internal/store/testdata/compose.yaml.
+        image: pgvector/pgvector:pg16@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_DB: pentagi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pentagi_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/pentagi_test?sslmode=disable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -28,16 +44,50 @@ jobs:
       - name: Build
         run: go build ./...
       - name: Test (no module fetch, no HTTP egress)
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -p 1 ./...
         env:
           GOPROXY: off
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
       - name: Install linters
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.21.4
-          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
       - name: gosec (fails on high severity)
         run: gosec -severity high -quiet ./...
       - name: golangci-lint
         run: golangci-lint run ./...
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Install from the lockfile, without install scripts
+        run: npm ci --ignore-scripts
+      - name: Dependency audit (fails on high severity)
+        run: npm audit --audit-level=high
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  compose:
+    runs-on: ubuntu-latest
+    env:
+      # Placeholders for the config check only. Nothing is started.
+      POSTGRES_PASSWORD: ci-placeholder
+      POSTGRES_APP_PASSWORD: ci-placeholder
+      REDIS_PASSWORD: ci-placeholder
+      ADMIN_PASSWORD: ci-placeholder
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Validate the Compose file
+        run: docker compose config -q

@@ -18,11 +18,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Tripwire only: blocks the default HTTP client and bare-name exec lookups.
+	// Tripwire only: blocks the default HTTP client, and clears PATH so that
+	// bare-name exec lookups (docker included) fail to resolve.
 	// It is not a network sandbox; real egress blocking belongs to the CI runner.
-	// (docker included) then fails to resolve.
 	http.DefaultTransport = denyEgress{}
-	os.Setenv("PATH", "")
+	if err := os.Setenv("PATH", ""); err != nil {
+		fmt.Fprintln(os.Stderr, "harness: cannot clear PATH, refusing to run:", err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
@@ -45,7 +48,7 @@ var terminalTool = llm.ToolSchema{
 func runAgent(ctx context.Context, p llm.Provider, sb sandbox.Sandbox, objective string) (string, error) {
 	msgs := []llm.Message{{Role: llm.RoleUser, Content: objective}}
 	for range maxRounds {
-		resp, err := p.Complete(ctx, msgs, []llm.ToolSchema{terminalTool}, "mock-model")
+		resp, err := p.Complete(ctx, msgs, []llm.ToolSchema{terminalTool}, llm.Options{Model: "mock-model"})
 		if err != nil {
 			return "", err
 		}

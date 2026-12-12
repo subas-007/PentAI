@@ -1,0 +1,15 @@
+# Keep secrets, local state and build output out of the image build context.
+# Patterns match at every depth, so a nested .env cannot reach the build.
+.git
+.claude
+docs
+data
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+**/node_modules
+frontend/dist
+backend/bin

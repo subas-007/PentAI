@@ -1,0 +1,82 @@
+:root {
+  --color-text: #1b1f24;
+  --color-muted: #55606b;
+  --color-surface: #ffffff;
+  --color-accent: #1f5fbf;
+  --color-danger: #b42318;
+  --color-border: #8a939c;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --radius: 6px;
+  --target-min: 44px;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-4);
+}
+
+form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.field {
+  display: grid;
+  gap: var(--space-2);
+}
+
+input,
+button {
+  min-height: var(--target-min);
+  font: inherit;
+  border-radius: var(--radius);
+}
+
+input {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+button {
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  background: var(--color-accent);
+  color: var(--color-surface);
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.hint {
+  margin: 0;
+  color: var(--color-muted);
+}
+
+.field-error {
+  margin: 0;
+  color: var(--color-danger);
+}
+
+/* A solid outline: the shadow it replaced was about 2.1:1 against white, below the 3:1 minimum. */
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}

@@ -1,0 +1,102 @@
+# Core stack (spec §16): Postgres with pgvector, Redis and the backend.
+# MinIO is not here yet: its image could not be resolved or vetted, and nothing
+# uses it before Phase 6.
+#
+# Secrets come from the environment or the operator's .env through
+# interpolation. They are never written into this file or the image.
+#   POSTGRES_PASSWORD (owner, runs migrations), POSTGRES_APP_PASSWORD (runtime role), REDIS_PASSWORD (required)
+#   ADMIN_PASSWORD (needed only for the first start, when no admin exists yet)
+#   ADMIN_USER (optional, default admin)
+# TLS files go in ./data/tls: tls.crt and tls.key, readable by uid 65532.
+name: pentagi
+
+x-hardened: &hardened
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  postgres:
+    # Digest of the locally pulled pgvector/pgvector:pg16 image.
+    image: pgvector/pgvector:pg16@sha256:0dd3149a06e4579a0d70d8fef9945636cd514005e7237deb27f9b67886f8dc4f
+    environment:
+      POSTGRES_DB: pentagi
+      POSTGRES_USER: pentagi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # TCP, not the socket: during first-start initialisation Postgres listens on the socket
+      # only, so this turns healthy after the final server starts and the runtime role exists.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U pentagi -d pentagi"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    <<: *hardened
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    # sh reads the password from the environment, so it is not in this file. redis-server still
+    # receives it as an argument, which `docker top` shows to anyone with docker access.
+    # Use a Docker secret before any shared host.
+    # Persistence (appendonly) stays off until Phase 4 gives Redis queue state to keep.
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pentagi-backend:local
+    environment:
+      # Container-only settings. Everything else the server reads comes from the environment.
+      SERVER_LISTEN_ADDR: 0.0.0.0:8443
+      SERVER_USE_SSL: "true"
+      SERVER_TLS_CERT_PATH: /run/tls/tls.crt
+      SERVER_TLS_KEY_PATH: /run/tls/tls.key
+      SPA_DIR: /app/web
+      # Plaintext on the Compose network. Enable Postgres TLS before any multi-host deployment.
+      # The server runs as the least-privileged runtime role. Migrations run as the owner.
+      DATABASE_URL: postgres://pentagi_app:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD}@postgres:5432/pentagi?sslmode=disable
+      MIGRATION_DATABASE_URL: postgres://pentagi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/pentagi?sslmode=disable
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    volumes:
+      - ./data/tls:/run/tls:ro
+    ports:
+      # Loopback only: put a TLS reverse proxy or VPN in front before any remote use.
+      - "127.0.0.1:8443:8443"
+    read_only: true
+    tmpfs:
+      - /tmp
+    user: "65532:65532"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Each Argon2 check holds 64 MiB and four run at once, so the limit has to cover that
+    # with room for the Go runtime. Without it, a flood of logins could exhaust the host.
+    mem_limit: 1g
+    pids_limit: 256
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
