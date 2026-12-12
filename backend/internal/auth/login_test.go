@@ -383,6 +383,24 @@ func TestAddressCapCoversAWholeIPv6Slash64(t *testing.T) {
 }
 
 // The break-glass unlock clears every sign-in throttle, and it is audited.
+// Each address maps to one throttle key: IPv4 as itself, an IPv4-mapped IPv6
+// address as its IPv4 form, other IPv6 by its /64, and no address to one bucket.
+func TestAddressSubjectKeysEachKindOfAddress(t *testing.T) {
+	cases := map[string]string{
+		"":                 "unknown",
+		"192.0.2.7":        "192.0.2.7",
+		"::ffff:192.0.2.7": "192.0.2.7",
+		"2001:db8:1:2::1":  "2001:db8:1:2::/64",
+		"2001:db8:1:2::99": "2001:db8:1:2::/64",
+		"not-an-address":   "not-an-address",
+	}
+	for in, want := range cases {
+		if got := addressSubject(in); got != want {
+			t.Errorf("addressSubject(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestBreakGlassUnlockClearsEverySignInThrottle(t *testing.T) {
 	pool := freshDB(t)
 	addUser(t, pool, "admin", testPassword)

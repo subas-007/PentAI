@@ -102,8 +102,8 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// writeBusy answers when the server is at its password-check limit. The
-// refused attempt was not counted, so the client may retry after a moment.
+// writeBusy answers when the server is at its password-check limit. The refused
+// attempt still counts against its address, so each retry spends that budget.
 func writeBusy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "2")
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{

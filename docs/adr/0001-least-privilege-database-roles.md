@@ -19,6 +19,6 @@ The server connects as `pentagi_app` (`DATABASE_URL`). Migrations run as the own
 
 ## Consequences
 - Positive: the server cannot rewrite or delete audit rows, or change the schema. Test `TestRuntimeRoleCanAppendToTheAuditTrailButNotRewriteIt` guards the grants.
-- Negative: the server container still holds the owner DSN (`MIGRATION_DATABASE_URL`) in its environment, so separation limits the runtime connection, not the migration credential. Existing Postgres volumes never run the init script and need a fresh volume.
+- Negative: the server container still holds the owner DSN (`MIGRATION_DATABASE_URL`) in its environment, so separation limits the runtime connection, not the migration credential. The official Postgres image makes that owner a superuser, so a compromised server that reads the DSN can rewrite the audit trail and reach the operating system through the database. Until migrations run in a separate job, the runtime role narrows only the normal connection. Existing Postgres volumes never run the init script and need a fresh volume.
 - Security impact: reduces the blast radius of a server compromise on the audit trail. Connections use plaintext on the Compose network (accepted for Phase 1; noted in `docker-compose.yml`).
 - Follow-up: run migrations in a one-shot job so the owner credential never enters the long-running server container. Enable Postgres TLS before any multi-host deployment.
