@@ -390,6 +390,45 @@ func TestBusyAttemptsCountAgainstTheAddress(t *testing.T) {
 	}
 }
 
+// A correct sign-in gives back its own count, so successes never add up to the
+// address cap. The address counts failures only.
+func TestSuccessfulSignInsDoNotCountAgainstTheAddress(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < maxAttemptsFromIP+1; i++ {
+		if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); err != nil {
+			t.Fatalf("sign-in %d = %v, want success", i+1, err)
+		}
+	}
+	var counted int
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(sum(failed), 0) FROM login_throttles WHERE scope = 'ip'`).Scan(&counted); err != nil {
+		t.Fatalf("reading the address count: %v", err)
+	}
+	if counted != 0 {
+		t.Errorf("address failures after successful sign-ins = %d, want 0", counted)
+	}
+}
+
+// The address count is a window. Failures from an address whose window has passed
+// start a fresh count, so they do not add up to the cap over days.
+func TestAddressFailuresStartAFreshCountAfterTheirWindow(t *testing.T) {
+	pool := freshDB(t)
+	addUser(t, pool, "admin", testPassword)
+	ctx := context.Background()
+	for i := 0; i < maxAttemptsFromIP-1; i++ {
+		_, _ = Authenticate(ctx, pool, fmt.Sprintf("nobody%d", i), "wrong password here", loginIP)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE login_throttles SET window_started_at = now() - interval '16 minutes' WHERE scope = 'ip'`); err != nil {
+		t.Fatalf("ending the window: %v", err)
+	}
+	_, _ = Authenticate(ctx, pool, "nobody-later", "wrong password here", loginIP)
+	if _, err := Authenticate(ctx, pool, "admin", testPassword, loginIP); err != nil {
+		t.Errorf("correct password in a new window = %v, want success", err)
+	}
+}
+
 // Every address in one IPv6 /64 shares a throttle bucket, so a client cannot
 // escape the cap by changing the low bits of its address.
 func TestAddressCapCoversAWholeIPv6Slash64(t *testing.T) {

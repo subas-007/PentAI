@@ -86,6 +86,9 @@ func ChangePassword(ctx context.Context, pool *pgxpool.Pool, userID, current, ne
 		return 0, failLogin(ctx, pool, username, "auth.password.change", sourceIP)
 	}
 
+	if err := forgiveAddress(ctx, pool, addressSubject(sourceIP)); err != nil {
+		return 0, err
+	}
 	if err := ValidatePassword(next); err != nil {
 		return 0, err
 	}

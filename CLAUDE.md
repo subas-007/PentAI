@@ -10,4 +10,4 @@
 
 ## Key decisions
 - [0001 Least-privilege database roles](docs/adr/0001-least-privilege-database-roles.md): the server runs as `pentagi_app`; migrations run as the owner; the audit trail is append-only for the server.
-- [0002 Sign-in throttling](docs/adr/0002-sign-in-throttling.md): per-account-and-address lock, per-address cap, break-glass unlock. Known gap: the address cap is not time-windowed and counts successful sign-ins.
+- [0002 Sign-in throttling](docs/adr/0002-sign-in-throttling.md): per-account-and-address lock, per-address cap, break-glass unlock. Known gap: behind a reverse proxy every client shares one address bucket until `TRUSTED_PROXIES` exists.

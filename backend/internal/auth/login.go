@@ -46,6 +46,8 @@ const (
 	// once. Beyond it a request is refused before any query, so a flood cannot fill
 	// the connection pool, and the refused request is not counted.
 	maxAddressChecks = 2
+	// addressWindowMinutes is how long an address's failure count runs before it starts afresh.
+	addressWindowMinutes = 15
 )
 
 // verifySlots holds one token per password check that is running.
@@ -136,6 +138,9 @@ func Authenticate(ctx context.Context, pool *pgxpool.Pool, username, password, s
 		// A concurrent attempt from this address locked the account while this correct password was checked.
 		return User{}, failLogin(ctx, pool, actor, "auth.login.locked", sourceIP)
 	}
+	if err := forgiveAddress(ctx, pool, addressSubject(sourceIP)); err != nil {
+		return User{}, err
+	}
 	if err := Audit(ctx, pool, actor, "auth.login", "success", sourceIP); err != nil {
 		return User{}, err
 	}
@@ -149,7 +154,11 @@ func admitAddress(ctx context.Context, pool *pgxpool.Pool, actor, sourceIP strin
 		return ErrBusy
 	}
 	defer releaseSlot(addressSlots)
-	accepted, lockedNow, err := reserve(ctx, pool, "ip", addressSubject(sourceIP), maxAttemptsFromIP)
+	subject := addressSubject(sourceIP)
+	if err := restartWindow(ctx, pool, subject); err != nil {
+		return err
+	}
+	accepted, lockedNow, err := reserve(ctx, pool, "ip", subject, maxAttemptsFromIP)
 	if err != nil {
 		return err
 	}
@@ -181,6 +190,31 @@ func reserve(ctx context.Context, pool *pgxpool.Pool, scope, subject string, lim
 		return false, false, fmt.Errorf("auth: reserving an attempt: %w", err)
 	}
 	return true, lockedNow, nil
+}
+
+// restartWindow starts a new count for an address whose window has passed. A lock
+// in force is left as it is.
+func restartWindow(ctx context.Context, pool *pgxpool.Pool, subject string) error {
+	if _, err := pool.Exec(ctx,
+		`UPDATE login_throttles SET failed = 0, window_started_at = now()
+		  WHERE scope = 'ip' AND subject = $1
+		    AND window_started_at <= now() - make_interval(mins => $2)
+		    AND (locked_until IS NULL OR locked_until <= now())`,
+		subject, addressWindowMinutes); err != nil {
+		return fmt.Errorf("auth: restarting the address window: %w", err)
+	}
+	return nil
+}
+
+// forgiveAddress takes back the attempt that a correct password just counted, so
+// an address counts failures only.
+func forgiveAddress(ctx context.Context, pool *pgxpool.Pool, subject string) error {
+	if _, err := pool.Exec(ctx,
+		`UPDATE login_throttles SET failed = GREATEST(failed - 1, 0) WHERE scope = 'ip' AND subject = $1`,
+		subject); err != nil {
+		return fmt.Errorf("auth: giving back an address attempt: %w", err)
+	}
+	return nil
 }
 
 // clearThrottle resets one account-and-address count after a correct password.
