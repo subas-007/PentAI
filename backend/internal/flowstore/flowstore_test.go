@@ -266,3 +266,67 @@ func TestSubtasksAreListedInPositionOrderForTheOwnerOnly(t *testing.T) {
 		t.Fatalf("another user's subtasks = %+v, %v; want none", other, err)
 	}
 }
+
+func TestCheckpointsAreKeptPerFlowAndSubtaskForTheOwnerOnly(t *testing.T) {
+	s, alice, bob, now := setup(t)
+	ctx := context.Background()
+	f, err := s.Create(ctx, alice, input(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.FlowCheckpoint(ctx, alice, f.ID); err != nil || got != nil {
+		t.Fatalf("checkpoint before any run = %s, %v; want none", got, err)
+	}
+	if err := s.SaveFlowCheckpoint(ctx, alice, f.ID, []byte(`{"used":1}`)); err != nil {
+		t.Fatalf("save = %v", err)
+	}
+	got, err := s.FlowCheckpoint(ctx, alice, f.ID)
+	if err != nil || string(got) != `{"used": 1}` {
+		t.Fatalf("checkpoint = %s, %v; want the saved state", got, err)
+	}
+	if err := s.SaveFlowCheckpoint(ctx, bob, f.ID, []byte(`{}`)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another user saving = %v, want ErrNotFound", err)
+	}
+
+	sub, err := s.AddSubtask(ctx, alice, f.ID, "Scan", "pentester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSubtaskCheckpoint(ctx, alice, sub.ID, []byte(`{"used":2}`)); err != nil {
+		t.Fatalf("subtask save = %v", err)
+	}
+	if got, err := s.SubtaskCheckpoint(ctx, bob, sub.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another user reading a subtask checkpoint = %s, %v; want ErrNotFound", got, err)
+	}
+	if err := s.SetSubtaskResult(ctx, alice, sub.ID, "port 80 is open"); err != nil {
+		t.Fatalf("result = %v", err)
+	}
+	listed, err := s.Subtasks(ctx, alice, f.ID)
+	if err != nil || len(listed) != 1 || listed[0].Result != "port 80 is open" {
+		t.Fatalf("subtasks = %+v, %v; want the result listed", listed, err)
+	}
+}
+
+func TestApprovalsAreReadOnlyToTheirOwner(t *testing.T) {
+	s, alice, bob, now := setup(t)
+	ctx := context.Background()
+	f, err := s.Create(ctx, alice, input(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := s.AddSubtask(ctx, alice, f.ID, "Exploit", "pentester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := s.RequestApproval(ctx, alice, f.ID, sub.ID, "terminal", "sqlmap -u x", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetApproval(ctx, alice, ap.ID)
+	if err != nil || got.Command != "sqlmap -u x" || got.Tier != 2 {
+		t.Fatalf("GetApproval = %+v, %v", got, err)
+	}
+	if _, err := s.GetApproval(ctx, bob, ap.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another user reading the approval = %v, want ErrNotFound", err)
+	}
+}

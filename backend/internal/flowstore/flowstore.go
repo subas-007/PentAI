@@ -79,6 +79,7 @@ type Subtask struct {
 	Goal     string
 	Role     string
 	Status   flow.Status
+	Result   string
 }
 
 // Event is one entry of a flow's event stream. IDs only grow, so a reader resumes after the
@@ -449,7 +450,7 @@ func (s *Store) Subtasks(ctx context.Context, owner, flowID string) ([]Subtask, 
 		return nil, ErrNotFound
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT s.id::text, s.flow_id::text, s.position, s.goal, s.role, s.status
+		SELECT s.id::text, s.flow_id::text, s.position, s.goal, s.role, s.status, COALESCE(s.result, '')
 		FROM subtasks s JOIN flows f ON f.id = s.flow_id
 		WHERE s.flow_id = $1 AND f.owner_id = $2
 		ORDER BY s.position`, flowID, owner)
@@ -460,10 +461,121 @@ func (s *Store) Subtasks(ctx context.Context, owner, flowID string) ([]Subtask, 
 	var out []Subtask
 	for rows.Next() {
 		var sub Subtask
-		if err := rows.Scan(&sub.ID, &sub.FlowID, &sub.Position, &sub.Goal, &sub.Role, &sub.Status); err != nil {
+		if err := rows.Scan(&sub.ID, &sub.FlowID, &sub.Position, &sub.Goal, &sub.Role, &sub.Status, &sub.Result); err != nil {
 			return nil, fmt.Errorf("flowstore: scan subtask: %w", err)
 		}
 		out = append(out, sub)
 	}
 	return out, rows.Err()
+}
+
+// SaveFlowCheckpoint stores the primary run's state for owner's flow, replacing the last one.
+func (s *Store) SaveFlowCheckpoint(ctx context.Context, owner, flowID string, data []byte) error {
+	if !uuidText.MatchString(flowID) {
+		return ErrNotFound
+	}
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE flows SET checkpoint = $3::jsonb, updated_at = now() WHERE id = $1 AND owner_id = $2`,
+		flowID, owner, string(data))
+	if err != nil {
+		return fmt.Errorf("flowstore: save flow checkpoint: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// FlowCheckpoint returns the primary run's state for owner's flow, or nil before the run starts.
+func (s *Store) FlowCheckpoint(ctx context.Context, owner, flowID string) ([]byte, error) {
+	if !uuidText.MatchString(flowID) {
+		return nil, ErrNotFound
+	}
+	var data []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT checkpoint FROM flows WHERE id = $1 AND owner_id = $2`, flowID, owner).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("flowstore: read flow checkpoint: %w", err)
+	}
+	return data, nil
+}
+
+// SaveSubtaskCheckpoint stores a subtask's run state for the owner of its flow.
+func (s *Store) SaveSubtaskCheckpoint(ctx context.Context, owner, subtaskID string, data []byte) error {
+	if !uuidText.MatchString(subtaskID) {
+		return ErrNotFound
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE subtasks s SET checkpoint = $3::jsonb, updated_at = now()
+		FROM flows f WHERE s.id = $1 AND f.id = s.flow_id AND f.owner_id = $2`,
+		subtaskID, owner, string(data))
+	if err != nil {
+		return fmt.Errorf("flowstore: save subtask checkpoint: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SubtaskCheckpoint returns a subtask's run state, or nil before it starts.
+func (s *Store) SubtaskCheckpoint(ctx context.Context, owner, subtaskID string) ([]byte, error) {
+	if !uuidText.MatchString(subtaskID) {
+		return nil, ErrNotFound
+	}
+	var data []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT s.checkpoint FROM subtasks s JOIN flows f ON f.id = s.flow_id
+		WHERE s.id = $1 AND f.owner_id = $2`, subtaskID, owner).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("flowstore: read subtask checkpoint: %w", err)
+	}
+	return data, nil
+}
+
+// SetSubtaskResult records a subtask's final answer. The text is capped to what the column holds.
+func (s *Store) SetSubtaskResult(ctx context.Context, owner, subtaskID, result string) error {
+	if !uuidText.MatchString(subtaskID) {
+		return ErrNotFound
+	}
+	if utf8.RuneCountInString(result) > 8000 {
+		return fmt.Errorf("%w: a subtask result must be at most 8000 characters", ErrInvalid)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE subtasks s SET result = $3, updated_at = now()
+		FROM flows f WHERE s.id = $1 AND f.id = s.flow_id AND f.owner_id = $2`,
+		subtaskID, owner, result)
+	if err != nil {
+		return fmt.Errorf("flowstore: set subtask result: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetApproval returns owner's approval with the given ID.
+func (s *Store) GetApproval(ctx context.Context, owner, id string) (Approval, error) {
+	if !uuidText.MatchString(id) {
+		return Approval{}, ErrNotFound
+	}
+	var ap Approval
+	err := s.pool.QueryRow(ctx, `
+		SELECT a.id::text, a.flow_id::text, a.subtask_id::text, a.tool, a.command, a.tier, a.status
+		FROM approvals a JOIN flows f ON f.id = a.flow_id
+		WHERE a.id = $1 AND f.owner_id = $2`, id, owner,
+	).Scan(&ap.ID, &ap.FlowID, &ap.SubtaskID, &ap.Tool, &ap.Command, &ap.Tier, &ap.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Approval{}, ErrNotFound
+	}
+	if err != nil {
+		return Approval{}, fmt.Errorf("flowstore: read approval: %w", err)
+	}
+	return ap, nil
 }
