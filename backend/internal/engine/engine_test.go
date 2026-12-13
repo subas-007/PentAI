@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"pentagi/backend/internal/agent"
 	"pentagi/backend/internal/flow"
 	"pentagi/backend/internal/flowstore"
 	"pentagi/backend/internal/llm"
@@ -113,6 +114,74 @@ func approvalID(t *testing.T, s *flowstore.Store, owner, flowID string) string {
 	}
 	t.Fatal("no approval was requested")
 	return ""
+}
+
+// moveWindow sets a flow's engagement window relative to now. Create only accepts a window that
+// includes now, so a test that needs a closed window moves it directly.
+func moveWindow(t *testing.T, flowID string, starts, ends time.Duration) {
+	t.Helper()
+	pool := testdb.Pool(t, testdb.URL(t))
+	if _, err := pool.Exec(context.Background(), `
+		UPDATE flows SET engagement_starts_at = now() + make_interval(secs => $2),
+		                 engagement_ends_at = now() + make_interval(secs => $3)
+		WHERE id = $1`, flowID, starts.Seconds(), ends.Seconds()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFlowCannotStartOutsideItsWindow(t *testing.T) {
+	e, s, owner, flowID := setup(t, llm.NewMock())
+	moveWindow(t, flowID, -2*time.Hour, -time.Hour)
+	if err := e.Start(context.Background(), owner, flowID); !errors.Is(err, ErrOutsideWindow) {
+		t.Fatalf("Start = %v, want ErrOutsideWindow", err)
+	}
+	if f, _ := s.Get(context.Background(), owner, flowID); f.Status != flow.Created {
+		t.Fatalf("status = %s, want created: a refused start must not move the flow", f.Status)
+	}
+}
+
+// A run that reaches a closed window stops before the model or any tool is used.
+func TestAFlowPastItsWindowRunsNothing(t *testing.T) {
+	m := llm.NewMock(planOne("Scan 10.0.0.5")...)
+	e, _, owner, flowID := setup(t, m)
+	moveWindow(t, flowID, -2*time.Hour, -time.Hour)
+	err := e.execute(context.Background(), owner, flowID, sandbox.NewReplay(fixtures))
+	if !errors.Is(err, ErrOutsideWindow) {
+		t.Fatalf("execute = %v, want ErrOutsideWindow", err)
+	}
+	if n := len(m.Calls()); n != 0 {
+		t.Fatalf("the model was called %d times after the window closed", n)
+	}
+}
+
+func TestWindowedGateRefusesEveryCallOutsideTheWindow(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name       string
+		start, end time.Time
+		open       bool
+	}{
+		{name: "before the window opens", start: now.Add(time.Hour), end: now.Add(2 * time.Hour)},
+		{name: "inside the window", start: now.Add(-time.Hour), end: now.Add(time.Hour), open: true},
+		{name: "after the window closes", start: now.Add(-2 * time.Hour), end: now.Add(-time.Hour)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			next := func(context.Context, llm.ToolCall) (agent.Verdict, string, error) {
+				called = true
+				return agent.Allow, "", nil
+			}
+			f := flowstore.Flow{EngagementStartsAt: tc.start, EngagementEndsAt: tc.end}
+			_, _, err := windowed(f, next)(context.Background(), call("c1", "terminal", `{}`))
+			if tc.open != called {
+				t.Fatalf("the gate reached the next gate = %v, want %v", called, tc.open)
+			}
+			if !tc.open && !errors.Is(err, ErrOutsideWindow) {
+				t.Fatalf("err = %v, want ErrOutsideWindow", err)
+			}
+		})
+	}
 }
 
 func TestAFlowRunsEndToEndOnAnAllowedCommand(t *testing.T) {

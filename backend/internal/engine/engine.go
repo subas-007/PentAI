@@ -32,6 +32,8 @@ var (
 	ErrNotWaiting = errors.New("engine: flow is not waiting for a person")
 	// ErrNoQuestion means the flow is waiting, but not on a question.
 	ErrNoQuestion = errors.New("engine: flow is not waiting on a question")
+	// ErrOutsideWindow means the engagement window does not include now. Nothing runs outside it.
+	ErrOutsideWindow = errors.New("engine: the engagement window does not include now")
 )
 
 const (
@@ -104,6 +106,9 @@ func (e *Engine) Start(ctx context.Context, owner, flowID string) error {
 	}
 	if f.Status != flow.Created && f.Status != flow.Stopped {
 		return ErrNotStartable
+	}
+	if !inWindow(f, time.Now()) {
+		return ErrOutsideWindow
 	}
 	if err := e.store.Move(ctx, owner, flowID, flow.Running); err != nil {
 		return err
@@ -286,11 +291,32 @@ func (e *Engine) run(ctx context.Context, owner, flowID string) {
 
 // execute runs the primary plan, then each planned subtask in order. It returns nil when the
 // flow finishes or pauses for a person.
+// inWindow reports whether now falls inside the engagement window. The window includes its start
+// and excludes its end.
+func inWindow(f flowstore.Flow, now time.Time) bool {
+	return !now.Before(f.EngagementStartsAt) && now.Before(f.EngagementEndsAt)
+}
+
+// windowed refuses every tool call outside the engagement window. A run that is in progress
+// when the window closes therefore stops at its next call.
+func windowed(f flowstore.Flow, next agent.Gate) agent.Gate {
+	return func(ctx context.Context, call llm.ToolCall) (agent.Verdict, string, error) {
+		if !inWindow(f, time.Now()) {
+			return agent.Deny, "", ErrOutsideWindow
+		}
+		return next(ctx, call)
+	}
+}
+
 func (e *Engine) execute(ctx context.Context, owner, flowID string, sb sandbox.Sandbox) error {
 	f, err := e.store.Get(ctx, owner, flowID)
 	if err != nil {
 		return err
 	}
+	if !inWindow(f, time.Now()) {
+		return ErrOutsideWindow
+	}
+	gate := windowed(f, tools.Gate)
 	cp, err := e.loadFlow(ctx, owner, flowID)
 	if err != nil {
 		return err
@@ -301,7 +327,7 @@ func (e *Engine) execute(ctx context.Context, owner, flowID string, sb sandbox.S
 		}
 		em := e.emitter(owner, flowID, nil)
 		st, res, runErr := agent.Continue(ctx, e.llm, e.model("primary"), agent.Primary,
-			primaryTools(e.store, owner, flowID), cp.Primary, tools.Gate, em.emit)
+			primaryTools(e.store, owner, flowID), cp.Primary, gate, em.emit)
 		cp.Primary = st
 		if err := e.saveFlow(ctx, owner, flowID, cp); err != nil {
 			return err
@@ -328,7 +354,12 @@ func (e *Engine) execute(ctx context.Context, owner, flowID string, sb sandbox.S
 		if sub.Status == flow.Finished || sub.Status == flow.Failed {
 			continue
 		}
-		paused, err := e.runSubtask(ctx, sb, owner, flowID, sub)
+		// Checked here as well as in the gate: a closed window fails the flow, rather than
+		// marking each remaining subtask failed while the flow reports finished.
+		if !inWindow(f, time.Now()) {
+			return ErrOutsideWindow
+		}
+		paused, err := e.runSubtask(ctx, sb, owner, flowID, sub, gate)
 		if err != nil {
 			return err
 		}
@@ -341,7 +372,7 @@ func (e *Engine) execute(ctx context.Context, owner, flowID string, sb sandbox.S
 
 // runSubtask runs one pentester subtask. It reports whether the run paused for a person. A
 // subtask that fails on its own is marked failed, and the flow goes on.
-func (e *Engine) runSubtask(ctx context.Context, sb sandbox.Sandbox, owner, flowID string, sub flowstore.Subtask) (bool, error) {
+func (e *Engine) runSubtask(ctx context.Context, sb sandbox.Sandbox, owner, flowID string, sub flowstore.Subtask, gate agent.Gate) (bool, error) {
 	if sub.Status == flow.Created {
 		if err := e.store.MoveSubtask(ctx, owner, sub.ID, flow.Running); err != nil {
 			return false, err
@@ -356,7 +387,7 @@ func (e *Engine) runSubtask(ctx context.Context, sb sandbox.Sandbox, owner, flow
 	}
 	em := e.emitter(owner, flowID, &sub.ID)
 	st, res, runErr := agent.Continue(ctx, e.llm, e.model("pentester"), agent.Pentester,
-		pentesterTools(sb), sc.State, tools.Gate, em.emit)
+		pentesterTools(sb), sc.State, gate, em.emit)
 	sc.State = st
 	if err := e.saveSubtask(ctx, owner, sub.ID, sc); err != nil {
 		return false, err
