@@ -32,6 +32,9 @@ var (
 // maxEventsPage bounds one read of the event stream.
 const maxEventsPage = 500
 
+// maxListPage bounds one list of flows.
+const maxListPage = 100
+
 // subtaskRoles are the roles Phase 4 runs. The others arrive with their tools.
 var subtaskRoles = []string{"primary", "pentester"}
 
@@ -57,29 +60,29 @@ type NewFlow struct {
 	EngagementEndsAt   time.Time
 }
 
-// Flow is a stored flow.
+// Flow is a stored flow. Its JSON form is what the API returns.
 type Flow struct {
-	ID                 string
-	OwnerID            string
-	Objective          string
-	Scope              []string
-	RulesOfEngagement  string
-	EngagementStartsAt time.Time
-	EngagementEndsAt   time.Time
-	Status             flow.Status
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	ID                 string      `json:"id"`
+	OwnerID            string      `json:"-"`
+	Objective          string      `json:"objective"`
+	Scope              []string    `json:"scope"`
+	RulesOfEngagement  string      `json:"rules_of_engagement"`
+	EngagementStartsAt time.Time   `json:"engagement_starts_at"`
+	EngagementEndsAt   time.Time   `json:"engagement_ends_at"`
+	Status             flow.Status `json:"status"`
+	CreatedAt          time.Time   `json:"created_at"`
+	UpdatedAt          time.Time   `json:"updated_at"`
 }
 
 // Subtask is one step of a flow's plan.
 type Subtask struct {
-	ID       string
-	FlowID   string
-	Position int
-	Goal     string
-	Role     string
-	Status   flow.Status
-	Result   string
+	ID       string      `json:"id"`
+	FlowID   string      `json:"flow_id"`
+	Position int         `json:"position"`
+	Goal     string      `json:"goal"`
+	Role     string      `json:"role"`
+	Status   flow.Status `json:"status"`
+	Result   string      `json:"result"`
 }
 
 // Event is one entry of a flow's event stream. IDs only grow, so a reader resumes after the
@@ -458,7 +461,7 @@ func (s *Store) Subtasks(ctx context.Context, owner, flowID string) ([]Subtask, 
 		return nil, fmt.Errorf("flowstore: read subtasks: %w", err)
 	}
 	defer rows.Close()
-	var out []Subtask
+	out := []Subtask{}
 	for rows.Next() {
 		var sub Subtask
 		if err := rows.Scan(&sub.ID, &sub.FlowID, &sub.Position, &sub.Goal, &sub.Role, &sub.Status, &sub.Result); err != nil {
@@ -614,4 +617,31 @@ func (s *Store) MoveFrom(ctx context.Context, owner, id string, from, to flow.St
 		}
 		return appendEvent(ctx, tx, id, nil, "status", map[string]string{"from": string(from), "to": string(to)})
 	})
+}
+
+// List returns owner's flows, newest first, up to maxListPage of them.
+func (s *Store) List(ctx context.Context, owner string) ([]Flow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, owner_id::text, objective, scope, rules_of_engagement,
+		       engagement_starts_at, engagement_ends_at, status, created_at, updated_at
+		FROM flows WHERE owner_id = $1
+		ORDER BY created_at DESC, id LIMIT $2`, owner, maxListPage)
+	if err != nil {
+		return nil, fmt.Errorf("flowstore: list flows: %w", err)
+	}
+	defer rows.Close()
+	out := []Flow{}
+	for rows.Next() {
+		var f Flow
+		var scopeJSON []byte
+		if err := rows.Scan(&f.ID, &f.OwnerID, &f.Objective, &scopeJSON, &f.RulesOfEngagement,
+			&f.EngagementStartsAt, &f.EngagementEndsAt, &f.Status, &f.CreatedAt, &f.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("flowstore: scan flow: %w", err)
+		}
+		if err := json.Unmarshal(scopeJSON, &f.Scope); err != nil {
+			return nil, fmt.Errorf("flowstore: read scope: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }

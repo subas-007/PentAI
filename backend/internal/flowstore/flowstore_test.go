@@ -350,3 +350,26 @@ func TestMoveFromOnlyMovesAFlowInTheExpectedStatus(t *testing.T) {
 		t.Fatalf("status = %s, want running: a refused compare-and-set must change nothing", got.Status)
 	}
 }
+
+func TestListShowsOnlyTheOwnersFlowsNewestFirst(t *testing.T) {
+	s, alice, bob, now := setup(t)
+	ctx := context.Background()
+	first, err := s.Create(ctx, alice, input(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Create(ctx, alice, input(now), now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(ctx, bob, input(now), now); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := s.List(ctx, alice)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("alice's flows = %d, %v; want her two and not bob's", len(listed), err)
+	}
+	if listed[0].ID != second.ID || listed[1].ID != first.ID {
+		t.Errorf("order = %s, %s; want newest first", listed[0].ID, listed[1].ID)
+	}
+}
