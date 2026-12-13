@@ -45,6 +45,17 @@ var alwaysDenied = []netip.Prefix{
 	netip.MustParsePrefix("ff00::/8"),
 }
 
+// Reserved reports whether p overlaps a range no flow may reach, such as the host's
+// loopback or cloud metadata. A prefix that matches everything is reserved too.
+func Reserved(p netip.Prefix) bool {
+	for _, d := range alwaysDenied {
+		if p.Overlaps(d) {
+			return true
+		}
+	}
+	return false
+}
+
 // Scope is the set of targets one flow may touch.
 type Scope struct {
 	prefixes []netip.Prefix // single addresses (as /32 or /128) and CIDR blocks
@@ -240,6 +251,11 @@ func (s Scope) PinHost(ctx context.Context, host string, r Resolver) (Pinned, er
 		addrs = append(addrs, a.Unmap())
 	}
 	return Pinned{name: name, addrs: addrs}, nil
+}
+
+// Addrs returns the addresses the name resolved to when it was pinned.
+func (p Pinned) Addrs() []netip.Addr {
+	return slices.Clone(p.addrs)
 }
 
 // Verify re-resolves the pinned name. Every address it now returns must have

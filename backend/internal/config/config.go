@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -33,6 +34,16 @@ type Config struct {
 	SPADir string
 	// LLM is the chat-model endpoint. An empty BaseURL means none is configured.
 	LLM LLM
+	// DockerHost is the tool engine, as tcp:// with TLS. Empty means none is configured.
+	DockerHost string
+	// DockerCertPath holds the CA and the client certificate and key for DockerHost.
+	DockerCertPath string
+	// DockerToolImage is the digest-pinned image the startup isolation self-test runs in.
+	DockerToolImage string
+	// DockerEgressImage is the egress gateway, by digest or content ID. It enforces every flow's egress.
+	DockerEgressImage string
+	// HostAddresses are the Docker host's own addresses, which no flow may reach. Each is a prefix.
+	HostAddresses []netip.Prefix
 }
 
 // Load reads and validates the configuration. Errors name the key but never
@@ -68,6 +79,24 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.LLM, err = loadLLM(getenv); err != nil {
 		return Config{}, err
+	}
+	if cfg.DockerHost, cfg.DockerCertPath, err = loadDocker(getenv); err != nil {
+		return Config{}, err
+	}
+	if cfg.DockerHost != "" {
+		if cfg.DockerToolImage, err = required(getenv, "DOCKER_TOOL_IMAGE"); err != nil {
+			return Config{}, err
+		}
+		if cfg.DockerEgressImage, err = required(getenv, "DOCKER_EGRESS_IMAGE"); err != nil {
+			return Config{}, err
+		}
+		raw, err := required(getenv, "DOCKER_HOST_ADDRESSES")
+		if err != nil {
+			return Config{}, err
+		}
+		if cfg.HostAddresses, err = parseHostAddresses(raw); err != nil {
+			return Config{}, err
+		}
 	}
 	if cfg.UseTLS {
 		if cfg.TLSCertPath, err = required(getenv, "SERVER_TLS_CERT_PATH"); err != nil {
@@ -138,6 +167,44 @@ func parseListenAddr(addr string) (string, error) {
 		return "", errors.New("SERVER_LISTEN_ADDR has an invalid port")
 	}
 	return host, nil
+}
+
+// loadDocker reads the optional tool engine. Only TLS over tcp:// is accepted, so the
+// host's Docker socket can never be configured. A host needs the certificate directory
+// that goes with it.
+func loadDocker(getenv func(string) string) (string, string, error) {
+	host, err := optional(getenv, "DOCKER_HOST", "")
+	if err != nil || host == "" {
+		return "", "", err
+	}
+	if !strings.HasPrefix(host, "tcp://") {
+		return "", "", errors.New("DOCKER_HOST must be tcp:// with TLS; the host Docker socket is never used")
+	}
+	certPath, err := required(getenv, "DOCKER_CERT_PATH")
+	if err != nil {
+		return "", "", err
+	}
+	return host, certPath, nil
+}
+
+// parseHostAddresses reads the Docker host's addresses, comma-separated. Each entry is an
+// address or a prefix. A bare address becomes a single-address prefix. Anything else is
+// refused, because a flow must never be allowed to reach an entry the operator meant to deny.
+func parseHostAddresses(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if p, err := netip.ParsePrefix(entry); err == nil {
+			out = append(out, p)
+			continue
+		}
+		a, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, errors.New("DOCKER_HOST_ADDRESSES must list IP addresses or prefixes, separated by commas")
+		}
+		out = append(out, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return out, nil
 }
 
 // llmRoles are the agent roles that may override the default model (spec §5).

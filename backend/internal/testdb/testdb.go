@@ -53,7 +53,9 @@ func Fresh(t testing.TB, up func(databaseURL string) error) *pgxpool.Pool {
 		t.Fatalf("migrating the test database: %v", err)
 	}
 	pool := Pool(t, databaseURL)
-	if _, err := pool.Exec(context.Background(), `TRUNCATE users, sessions, audit_events, login_throttles`); err != nil {
+	// One statement, so the foreign keys between these tables do not block the truncate.
+	if _, err := pool.Exec(context.Background(),
+		`TRUNCATE users, sessions, audit_events, login_throttles, flows, subtasks, flow_events, approvals`); err != nil {
 		t.Fatalf("truncating the test database: %v", err)
 	}
 	return pool

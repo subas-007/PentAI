@@ -26,13 +26,28 @@ var (
 
 type ExecRequest struct {
 	Command string
-	Timeout time.Duration // shortcut: replay never enforces timeouts; zero means 1200s in the real sandbox, Phase 3
+	// Cwd is the directory under the work volume the command starts in. Empty means its root.
+	Cwd string
+	// Timeout is enforced by the Docker driver, which arrives in Phase 3c. Replay ignores it.
+	Timeout time.Duration
+	// OnOutput, when set, receives output as it is produced. Output past
+	// MaxOutputBytes is not sent.
+	OnOutput func(stream Stream, data string)
 }
 
+// Stream names the output stream a chunk came from.
+type Stream string
+
+const (
+	StreamStdout Stream = "stdout"
+	StreamStderr Stream = "stderr"
+)
+
 type ExecResult struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
+	Stdout    string
+	Stderr    string
+	ExitCode  int
+	Truncated bool // output was cut at MaxOutputBytes
 }
 
 type FileOp string
@@ -69,6 +84,11 @@ func (r ExecRequest) Validate() error {
 		return ErrBadTimeout
 	case r.Timeout > MaxTimeout:
 		return ErrTimeoutTooLong
+	}
+	if r.Cwd != "" {
+		if _, err := CleanPath(r.Cwd); err != nil {
+			return err
+		}
 	}
 	return nil
 }

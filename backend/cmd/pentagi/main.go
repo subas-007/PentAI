@@ -9,16 +9,19 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/moby/moby/client"
 
 	"pentagi/backend/internal/auth"
 	"pentagi/backend/internal/config"
 	"pentagi/backend/internal/httpapi"
+	"pentagi/backend/internal/sandbox"
 	"pentagi/backend/internal/store"
 )
 
@@ -88,6 +91,15 @@ func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
 	}
 	defer api.Close()
 
+	// The engine is prepared before anything is served. A failure keeps the server down.
+	if cfg.DockerHost != "" {
+		closeEngine, err := attachFlows(ctx, api, pool, cfg)
+		if err != nil {
+			return err
+		}
+		defer closeEngine()
+	}
+
 	srv := &http.Server{
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -117,6 +129,38 @@ func run(ctx context.Context, cfg config.Config, ln net.Listener) error {
 		return fmt.Errorf("shutting down: %w", err)
 	}
 	return nil
+}
+
+// engineTimeout bounds the startup checks on the tool engine.
+const engineTimeout = 2 * time.Minute
+
+// prepareEngine clears the containers and networks an earlier backend left running, then
+// proves the engine isolates a tool container. Leftovers would run without limits, and an
+// engine that cannot isolate must take no work. It returns the prefixes flows must never reach.
+func prepareEngine(ctx context.Context, cli *client.Client, cfg config.Config) ([]netip.Prefix, error) {
+	ctx, cancel := context.WithTimeout(ctx, engineTimeout)
+	defer cancel()
+	if err := sandbox.ReapFlowResources(ctx, cli); err != nil {
+		return nil, fmt.Errorf("clearing leftover flow resources: %w", err)
+	}
+	slog.Info("leftover flow resources cleared")
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("reading the backend's networks: %w", err)
+	}
+	controlPlane, err := sandbox.ControlPlane(addrs)
+	if err != nil {
+		return nil, fmt.Errorf("reading the backend's networks: %w", err)
+	}
+	// The Docker host's own addresses are denied too. Tool traffic leaves through the engine's
+	// NAT, so the host's services are otherwise one route away from any flow.
+	controlPlane = append(controlPlane, cfg.HostAddresses...)
+	egress := sandbox.Egress{GatewayImage: cfg.DockerEgressImage, ControlPlane: controlPlane}
+	if err := sandbox.CheckEngine(ctx, cli, cfg.DockerToolImage, egress); err != nil {
+		return nil, fmt.Errorf("tool engine failed its isolation self-test: %w", err)
+	}
+	slog.Info("tool engine passed its isolation self-test")
+	return controlPlane, nil
 }
 
 // unlockSignIns is the break-glass path: it clears every sign-in throttle, and the
