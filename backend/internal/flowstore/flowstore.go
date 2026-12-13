@@ -579,3 +579,39 @@ func (s *Store) GetApproval(ctx context.Context, owner, id string) (Approval, er
 	}
 	return ap, nil
 }
+
+// ErrStatusChanged means a flow was not in the status a caller expected, so the move was
+// not made. The caller decides again from the flow's current status.
+var ErrStatusChanged = errors.New("flowstore: flow status changed")
+
+// MoveFrom moves a flow from one status to another only if it is in that status now. It is a
+// compare-and-set, so a decision made against a waiting flow cannot resume a flow that was
+// stopped in the meantime.
+func (s *Store) MoveFrom(ctx context.Context, owner, id string, from, to flow.Status) error {
+	if !uuidText.MatchString(id) {
+		return ErrNotFound
+	}
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		var current flow.Status
+		err := tx.QueryRow(ctx,
+			`SELECT status FROM flows WHERE id = $1 AND owner_id = $2 FOR UPDATE`, id, owner,
+		).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("flowstore: lock flow: %w", err)
+		}
+		if current != from {
+			return ErrStatusChanged
+		}
+		if err := flow.Check(from, to); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE flows SET status = $2, updated_at = now() WHERE id = $1`, id, to); err != nil {
+			return fmt.Errorf("flowstore: update flow: %w", err)
+		}
+		return appendEvent(ctx, tx, id, nil, "status", map[string]string{"from": string(from), "to": string(to)})
+	})
+}

@@ -330,3 +330,23 @@ func TestApprovalsAreReadOnlyToTheirOwner(t *testing.T) {
 		t.Fatalf("another user reading the approval = %v, want ErrNotFound", err)
 	}
 }
+
+// A move made against a status the flow no longer has is refused, and nothing changes.
+func TestMoveFromOnlyMovesAFlowInTheExpectedStatus(t *testing.T) {
+	s, alice, _, now := setup(t)
+	ctx := context.Background()
+	f, err := s.Create(ctx, alice, input(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Move(ctx, alice, f.ID, flow.Running); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MoveFrom(ctx, alice, f.ID, flow.Waiting, flow.Running); !errors.Is(err, ErrStatusChanged) {
+		t.Fatalf("MoveFrom(waiting) on a running flow = %v, want ErrStatusChanged", err)
+	}
+	got, _ := s.Get(ctx, alice, f.ID)
+	if got.Status != flow.Running {
+		t.Fatalf("status = %s, want running: a refused compare-and-set must change nothing", got.Status)
+	}
+}
