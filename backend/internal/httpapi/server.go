@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pentagi/backend/internal/auth"
+	"pentagi/backend/internal/engine"
+	"pentagi/backend/internal/flowstore"
 )
 
 // sessionName is the __Host- prefix, which forces Secure, Path=/ and no Domain.
@@ -41,6 +43,15 @@ type Server struct {
 	useTLS   bool
 	web      fs.FS
 	index    []byte
+	flows    *flowstore.Store
+	engine   *engine.Engine
+}
+
+// AttachFlows enables the flow routes. Until it is called they answer 503. Call it before the
+// handler serves requests.
+func (s *Server) AttachFlows(flows *flowstore.Store, eng *engine.Engine) {
+	s.flows = flows
+	s.engine = eng
 }
 
 // NewServer returns a server whose sessions are stored in Postgres. A non-nil
@@ -90,6 +101,15 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/v1/auth/me", handler: s.me, allowMustChange: true},
 		{pattern: "POST /api/v1/auth/logout", handler: s.logout, allowMustChange: true},
 		{pattern: "POST /api/v1/auth/password", handler: s.changePassword, allowMustChange: true},
+		{pattern: "POST /api/v1/flows", handler: s.withFlows(s.createFlow)},
+		{pattern: "GET /api/v1/flows", handler: s.withFlows(s.listFlows)},
+		{pattern: "GET /api/v1/flows/{id}", handler: s.withFlows(s.getFlow)},
+		{pattern: "POST /api/v1/flows/{id}/start", handler: s.withFlows(s.startFlow)},
+		{pattern: "POST /api/v1/flows/{id}/stop", handler: s.withFlows(s.stopFlow)},
+		{pattern: "POST /api/v1/flows/{id}/answer", handler: s.withFlows(s.answerFlow)},
+		{pattern: "GET /api/v1/flows/{id}/subtasks", handler: s.withFlows(s.listSubtasks)},
+		{pattern: "GET /api/v1/flows/{id}/events", handler: s.withFlows(s.streamEvents)},
+		{pattern: "POST /api/v1/approvals/{id}", handler: s.withFlows(s.decideApproval)},
 	}
 }
 
