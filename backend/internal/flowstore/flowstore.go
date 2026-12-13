@@ -442,3 +442,28 @@ func contains(list []string, s string) bool {
 	}
 	return false
 }
+
+// Subtasks returns owner's flow's subtasks in position order.
+func (s *Store) Subtasks(ctx context.Context, owner, flowID string) ([]Subtask, error) {
+	if !uuidText.MatchString(flowID) {
+		return nil, ErrNotFound
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.id::text, s.flow_id::text, s.position, s.goal, s.role, s.status
+		FROM subtasks s JOIN flows f ON f.id = s.flow_id
+		WHERE s.flow_id = $1 AND f.owner_id = $2
+		ORDER BY s.position`, flowID, owner)
+	if err != nil {
+		return nil, fmt.Errorf("flowstore: read subtasks: %w", err)
+	}
+	defer rows.Close()
+	var out []Subtask
+	for rows.Next() {
+		var sub Subtask
+		if err := rows.Scan(&sub.ID, &sub.FlowID, &sub.Position, &sub.Goal, &sub.Role, &sub.Status); err != nil {
+			return nil, fmt.Errorf("flowstore: scan subtask: %w", err)
+		}
+		out = append(out, sub)
+	}
+	return out, rows.Err()
+}

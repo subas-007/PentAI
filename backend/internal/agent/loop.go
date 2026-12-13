@@ -220,6 +220,7 @@ var Primary = Role{
 	Name: "primary",
 	Prompt: "You own the objective. Break it into subtasks, delegate each to a specialist, " +
 		"and synthesize the results. Use only the tools you are given.",
+	Tools:  []string{"subtask_list", "ask_user"},
 	Budget: 100,
 }
 

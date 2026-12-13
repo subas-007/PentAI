@@ -243,3 +243,26 @@ func TestApprovalIsDecidedOnceByTheOwner(t *testing.T) {
 		t.Fatalf("tier 7 = %v, want ErrInvalid", err)
 	}
 }
+
+func TestSubtasksAreListedInPositionOrderForTheOwnerOnly(t *testing.T) {
+	s, alice, bob, now := setup(t)
+	ctx := context.Background()
+	f, err := s.Create(ctx, alice, input(now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSubtask(ctx, alice, f.ID, "first", "pentester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSubtask(ctx, alice, f.ID, "second", "primary"); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := s.Subtasks(ctx, alice, f.ID)
+	if err != nil || len(listed) != 2 || listed[0].Goal != "first" || listed[1].Position != 1 {
+		t.Fatalf("subtasks = %+v, %v; want both in position order", listed, err)
+	}
+	other, err := s.Subtasks(ctx, bob, f.ID)
+	if err != nil || len(other) != 0 {
+		t.Fatalf("another user's subtasks = %+v, %v; want none", other, err)
+	}
+}
