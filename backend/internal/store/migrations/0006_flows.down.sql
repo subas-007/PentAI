@@ -1,0 +1,4 @@
+DROP TABLE IF EXISTS approvals;
+DROP TABLE IF EXISTS flow_events;
+DROP TABLE IF EXISTS subtasks;
+DROP TABLE IF EXISTS flows;
